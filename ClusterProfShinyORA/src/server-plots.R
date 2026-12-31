@@ -365,7 +365,7 @@ keggEnrichForPlots <- reactive({
     ke@result <- kegg_enrich@result[idx, , drop = FALSE]
 
     if (user_selected) {
-        # p-value is already enforced by enrichKEGG on @result (all table rows passed it).
+        # @result holds only terms that passed the p/q-value cutoffs (enriched_only()).
         # Only bypass q-value so plot functions don't silently drop user-selected pathways.
         ke@qvalueCutoff <- 1
     }

@@ -1137,7 +1137,23 @@ server <- function(input, output, session) {
                 if (input$addGeneNames) {
                     geneNames <- getNamesFromEnsembl(total[, 1], progress)
 
-                    if (length(geneNames) != nrow(total)) {
+                    # IDs absent from the mapping come back as NA. With none
+                    # found the genome is wrong; a few missing keep their ID
+                    # instead of turning into "NA.", "NA..1", ...
+                    unmatched <- is.na(geneNames) | !nzchar(geneNames)
+                    if (length(geneNames) == nrow(total) && any(unmatched) && !all(unmatched)) {
+                        geneNames[unmatched] <- as.character(total[unmatched, 1])
+                        showNotification(
+                            id = "unmatchedGeneNames",
+                            sprintf(
+                                "%s of %s gene IDs have no name in the selected genome and keep their ID.",
+                                format(sum(unmatched), big.mark = ","), format(nrow(total), big.mark = ",")
+                            ),
+                            type = "warning", duration = 20
+                        )
+                    }
+
+                    if (length(geneNames) != nrow(total) || all(unmatched)) {
                         myValues$status <- paste("Error converting gene names", "", "\nMake sure to select the correct genome/version")
                         showNotification(id = "errorNotify", myValues$status, type = "error", duration = 20)
                         updateTabsetPanel(session, "tabs", selected = "Output")

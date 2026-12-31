@@ -44,7 +44,7 @@ heatmap_matrix <- reactive({
 
 
      if (input$gene_alias == "included" && input$venn_sel_gene_type == "gene.name") {
-        common_genes <- myValues$genenames[common_genes, 1]
+        common_genes <- myValues$genenames[as.character(common_genes), 1]
     }
 
     rownames(d) <- common_genes
@@ -283,7 +283,7 @@ venn_expression_table <- eventReactive(input$evaluateExpression, {
 
 
     if (input$gene_alias == "included") {
-        values[["gene.name"]] <- myValues$genenames[common_genes, ]
+        values[["gene.name"]] <- myValues$genenames[as.character(common_genes), ]
     }
 
     tagnames <- sub("\\.csv$", "", input$select_avo_de_venn_files)

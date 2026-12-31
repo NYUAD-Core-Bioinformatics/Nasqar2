@@ -15,8 +15,11 @@ observeEvent(input$runAnnotation, {
 
     signature <- file_signature(my_values$vcf_path)
     key <- cache_key_for(
-        "annotate", signature, my_values$filter_spec, input$chromosomes, input$regions,
-        input$gene_list, input$gene_flank, options,
+        # The scope the filtered VCF was built with, not what the boxes hold
+        # now: they can be edited after "Apply filter" without re-filtering.
+        "annotate", signature, my_values$filter_spec, my_values$filter_scope$chromosomes,
+        my_values$filter_scope$regions, my_values$filter_scope$gene_list,
+        my_values$filter_scope$gene_flank, options,
         packages = package_versions(genome$packages),
         variantannotation = as.character(utils::packageVersion("VariantAnnotation"))
     )

@@ -22,6 +22,7 @@ my_values <- reactiveValues(
     filtered_sample_counts = NULL,
     filter_stats = NULL,
     filter_spec = NULL,
+    filter_scope = NULL,
     filter_notes = NULL,
     annotation = NULL,
     cache_status = NULL,

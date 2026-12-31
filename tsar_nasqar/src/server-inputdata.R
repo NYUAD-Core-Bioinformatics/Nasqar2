@@ -395,7 +395,7 @@ analyzeDataReactive <-
 
                     tmpfc <- alldata[tmpkeep, tmpfccols, drop = F]
                     if (input$isfclogged == "No (Log my data please)") {
-                        log2(tmpfc)
+                        tmpfc <- log2(tmpfc)
                     }
 
                     fcdata <- cbind("unique_id" = geneids$unique_id, tmpfc)

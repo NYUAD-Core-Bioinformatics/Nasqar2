@@ -134,7 +134,10 @@ mon.run <- function(data, gene, id, cores = 1L) {
       neighbor_graph = "principal_graph",
       cores = cores
     )
-    t1 <- cds_dif_test
+    # graph_test() keeps the gene only in the row names, which the CSV
+    # exports drop: carry it as a column.
+    t1 <- data.frame(gene = rownames(cds_dif_test), cds_dif_test,
+                     row.names = NULL, check.names = FALSE)
     cds_dif_test <- cds_dif_test[cds_dif_test$q_value < 0.05, ]
     gene.list <- cds_dif_test %>%
       arrange(desc(morans_test_statistic), desc(-q_value)) %>%
@@ -157,8 +160,9 @@ mon.run <- function(data, gene, id, cores = 1L) {
         ,
         order(data$monocle3_pseudotime, decreasing = FALSE)
       ],
+      # same order as the columns above, so each cell keeps its own class
       kk$classification[
-        order(data$monocle3_pseudotime, decreasing = TRUE)
+        order(data$monocle3_pseudotime, decreasing = FALSE)
       ],
       top.genes,
       averageCells = 10,
