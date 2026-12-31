@@ -1,0 +1,11 @@
+<%-
+  # NASQAR2 answers only a browser that presents the session password. This
+  # form opens the login address, which stores it in a cookie and redirects
+  # to the portal.
+-%>
+<form action="/rnode/<%= host %>/<%= port %>/nasqar2-login" method="get" target="_blank">
+  <input type="hidden" name="token" value="<%= password %>">
+  <button class="btn btn-primary" type="submit">
+    <i class="fa fa-eye"></i> Connect to NASQAR2
+  </button>
+</form>

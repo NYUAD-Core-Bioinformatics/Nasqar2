@@ -82,8 +82,20 @@ args=(
 # applications, for example NASQAR_CONTAINER_BASE_PATH (Open OnDemand) or
 # NASQAR_CONTAINER_VARIANT_ANNOTATION_CHUNK.
 for name in "${!NASQAR_CONTAINER_@}"; do
+    if [[ "$name" == NASQAR_CONTAINER_AUTH_TOKEN ]]; then
+        continue
+    fi
     args+=(--env "$name=${!name}")
 done
+# The portal's access token, when the caller supplies one (Open OnDemand passes
+# its session password); the launcher generates one otherwise. It enters the
+# container through the environment and not the command line, which every
+# user of the node can read.
+auth_token="${NASQAR_HOST_AUTH_TOKEN:-${NASQAR_CONTAINER_AUTH_TOKEN:-}}"
+if [[ -n "$auth_token" ]]; then
+    export SINGULARITYENV_NASQAR_CONTAINER_AUTH_TOKEN="$auth_token"
+    export APPTAINERENV_NASQAR_CONTAINER_AUTH_TOKEN="$auth_token"
+fi
 # Each folder is mounted as "path on the cluster : path inside the container".
 # What NASQAR2 writes sits at a fixed path under /runtime, so the launcher and
 # saved projects do not depend on the site; the data root keeps its cluster

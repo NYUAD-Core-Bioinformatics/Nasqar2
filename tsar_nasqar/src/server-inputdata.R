@@ -56,12 +56,99 @@ observe({
 })
 
 
+# A START RData upload is untrusted. It is loaded into an empty environment,
+# never the running function's (a saved object named `list` or `return` would
+# otherwise replace the function the next line calls). Bindings that would run
+# code when read are refused, and only the objects START saves are taken, each
+# checked to be plain data of the expected kind.
+load_start_rdata <- function(path) {
+    loaded <- new.env(parent = emptyenv())
+    ok <- tryCatch({
+        load(path, envir = loaded)
+        TRUE
+    }, error = function(e) FALSE)
+    if (!ok) {
+        stop("The file could not be read as a START RData file.", call. = FALSE)
+    }
+    if (any(rlang::env_binding_are_lazy(loaded)) ||
+        any(rlang::env_binding_are_active(loaded))) {
+        stop("The RData file contains objects START does not save.", call. = FALSE)
+    }
+
+    plain_table <- function(x) {
+        if (isS4(x)) return(FALSE)
+        if (is.data.frame(x)) return(all(vapply(x, is.atomic, logical(1))))
+        is.matrix(x) && is.atomic(x)
+    }
+    plain_names <- function(x) !isS4(x) && is.atomic(x) && (is.character(x) || is.factor(x))
+    expected <- list(
+        group_names = plain_names, sampledata = plain_table, results = plain_table,
+        data_long = plain_table, geneids = plain_table, expr_data = plain_table,
+        data_results_table = plain_table
+    )
+    out <- list()
+    for (name in names(expected)) {
+        if (!exists(name, envir = loaded, inherits = FALSE)) {
+            stop(sprintf("The RData file has no '%s' object: it was not saved by START.", name),
+                 call. = FALSE)
+        }
+        value <- get(name, envir = loaded, inherits = FALSE)
+        if (!isTRUE(expected[[name]](value))) {
+            stop(sprintf("'%s' in the RData file is not the kind of table START saves.", name),
+                 call. = FALSE)
+        }
+        out[[name]] <- value
+    }
+
+    # Files saved before the DESeq2 panels existed carry no dds.
+    out["dds"] <- list(NULL)
+    if (exists("dds", envir = loaded, inherits = FALSE)) {
+        dds <- get("dds", envir = loaded, inherits = FALSE)
+        if (!methods::is(dds, "DESeqDataSet") ||
+            !tryCatch({
+                methods::validObject(dds)
+                TRUE
+            }, error = function(e) FALSE)) {
+            stop("'dds' in the RData file is not a valid DESeq2 data set.", call. = FALSE)
+        }
+        out$dds <- dds
+    }
+    out
+}
+
+# A hand-off token may only name a CSV that another NASQAR2 app wrote into the
+# shared exchange directory: <uuid>(_startapp)?.csv, nothing else on the server.
+validate_exchange_path <- function(path) {
+    if (!is.character(path) || length(path) != 1L || is.na(path) || !nzchar(path)) {
+        stop("Invalid NASQAR2 exchange path.", call. = FALSE)
+    }
+    root <- file.path(dirname(tempdir(check = TRUE)), "nasqar_exchange")
+    dir.create(root, recursive = TRUE, showWarnings = FALSE, mode = "0700")
+    root <- normalizePath(root, mustWork = TRUE)
+    resolved <- normalizePath(path, mustWork = TRUE)
+    uuid_csv <- paste0(
+        "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-",
+        "[0-9a-fA-F]{4}-[0-9a-fA-F]{12}(_startapp)?[.]csv$"
+    )
+    if (!startsWith(resolved, paste0(root, .Platform$file.sep)) ||
+        !grepl(uuid_csv, basename(resolved))) {
+        stop("Exchange file is outside the NASQAR2 exchange directory.", call. = FALSE)
+    }
+    info <- file.info(resolved)
+    if (is.na(info$isdir) || info$isdir || info$size > 600 * 1024^2) {
+        stop("Exchange file is invalid or too large.", call. = FALSE)
+    }
+    resolved
+}
+
 decryptUrlParam <- function(cipher) {
     keyHex <- readr::read_file("private.txt")
     key <- hex2bin(keyHex)
     cipher <- hex2bin(cipher)
     orig <- simple_decrypt(cipher, key)
-    unserialize(orig)
+    # The token carries a path as plain text; it is checked by
+    # validate_exchange_path() before anything is read.
+    rawToChar(orig)
 }
 
 inputDataReactive <- reactive({
@@ -86,7 +173,14 @@ inputDataReactive <- reactive({
 
 
     if (!is.null(query[["countsdata"]])) {
-        inFile <- decryptUrlParam(query[["countsdata"]])
+        inFile <- tryCatch(
+            validate_exchange_path(decryptUrlParam(query[["countsdata"]])),
+            error = function(e) NULL
+        )
+        shiny::validate(need(
+            !is.null(inFile),
+            "The handed-off counts file is no longer available. Upload the counts file directly instead."
+        ))
         seqdata <- read_csv(inFile)
         print("uploaded seqdata")
         if (ncol(seqdata) == 1) { # if file appears not to work as csv try tsv
@@ -113,7 +207,9 @@ inputDataReactive <- reactive({
         return(list("data" = seqdata))
     } else if (input$data_file_type == "previousrdata") {
         if (!is.null(inRFile)) {
-            load(inRFile$datapath, envir = environment())
+            previous <- tryCatch(load_start_rdata(inRFile$datapath), error = function(e) e)
+            shiny::validate(need(!inherits(previous, "error"), conditionMessage(previous)))
+            data_results_table <- previous$data_results_table
 
             data_analyzed <- analyzeDataReactive()
             tmpdat <- data_analyzed$results
@@ -187,14 +283,9 @@ analyzeDataReactive <-
 
                 if (input$data_file_type == "previousrdata") {
                     inRfile <- input$rdatafile
-                    load(inRfile$datapath, envir = environment())
-                    # browser()
-                    return(list(
-                        "group_names" = group_names, "sampledata" = sampledata,
-                        "results" = results, "data_long" = data_long,
-                        "geneids" = geneids, "expr_data" = expr_data,
-                        "data_results_table" = data_results_table, "dds" = dds
-                    ))
+                    previous <- tryCatch(load_start_rdata(inRfile$datapath), error = function(e) e)
+                    shiny::validate(need(!inherits(previous, "error"), conditionMessage(previous)))
+                    return(previous)
                 }
 
                 alldata <- inputDataReactive()$data

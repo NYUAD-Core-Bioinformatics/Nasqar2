@@ -953,7 +953,9 @@ server <- function(input, output, session) {
         pubkeyHex <- read_file("public.txt")
         pubkey <- hex2bin(pubkeyHex)
 
-        msg <- serialize(paramStr, NULL)
+        # Plain text, never a serialized R object: the receiving app must not
+        # unserialize bytes that arrive in a URL.
+        msg <- charToRaw(enc2utf8(paramStr))
         ciphertext <- simple_encrypt(msg, pubkey)
 
         bin2hex(ciphertext)

@@ -84,7 +84,14 @@ inputDataReactive <- reactive({
   removeNotification("errorNotify")
   
   if (!is.null(query[['countsdata']]) ) {
-    inFile = decryptUrlParam(query[['countsdata']])
+    inFile = tryCatch(
+      validate_exchange_path(decryptUrlParam(query[['countsdata']])),
+      error = function(e) NULL
+    )
+    shiny::validate(need(
+      !is.null(inFile),
+      "The handed-off counts file is no longer available. Upload the counts file directly instead."
+    ))
 
     shinyjs::show(selector = "a[data-value=\"datainput\"]")
     shinyjs::disable("data_file_type")
@@ -245,6 +252,31 @@ inputDataReactive <- reactive({
   
 })
 
+# A hand-off token may only name a CSV that another NASQAR2 app wrote into the
+# shared exchange directory: <uuid>.csv, nothing else on the server.
+validate_exchange_path <- function(path) {
+    if (!is.character(path) || length(path) != 1L || is.na(path) || !nzchar(path)) {
+        stop("Invalid NASQAR2 exchange path.", call. = FALSE)
+    }
+    root <- file.path(dirname(tempdir(check = TRUE)), "nasqar_exchange")
+    dir.create(root, recursive = TRUE, showWarnings = FALSE, mode = "0700")
+    root <- normalizePath(root, mustWork = TRUE)
+    resolved <- normalizePath(path, mustWork = TRUE)
+    uuid_csv <- paste0(
+        "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-",
+        "[0-9a-fA-F]{4}-[0-9a-fA-F]{12}[.]csv$"
+    )
+    if (!startsWith(resolved, paste0(root, .Platform$file.sep)) ||
+        !grepl(uuid_csv, basename(resolved))) {
+        stop("Exchange file is outside the NASQAR2 exchange directory.", call. = FALSE)
+    }
+    info <- file.info(resolved)
+    if (is.na(info$isdir) || info$isdir || info$size > 600 * 1024^2) {
+        stop("Exchange file is invalid or too large.", call. = FALSE)
+    }
+    resolved
+}
+
 decryptUrlParam = function (cipher)
 {
   keyHex <- readr::read_file("private.txt")
@@ -254,7 +286,9 @@ decryptUrlParam = function (cipher)
 
   orig <- simple_decrypt(cipher, key)
 
-  unserialize(orig)
+  # The token carries a path as plain text; it is checked by
+  # validate_exchange_path() before anything is read.
+  rawToChar(orig)
 }
 
 output$example_counts_file <- nasqar_download_handler(filename="examplecounts_short.csv",

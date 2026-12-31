@@ -12,6 +12,10 @@ proxy: Shiny requires an HTTP/1.1 WebSocket upgrade.
 2. Write `app_port` directly to `connection.yml`. Do not allocate a second
    `proxy_port`, and do not start `authrevproxy.py`.
 3. Export `NASQAR_CONTAINER_BASE_PATH=/rnode/${host}/${port}` into the job environment.
+   Export the session password as `NASQAR_HOST_AUTH_TOKEN` too, and use the
+   supplied `view.html.erb` (or link to
+   `/rnode/<host>/<port>/nasqar2-login?token=<password>` from your own): the
+   portal refuses every browser that has not opened that address.
 4. Start the container on that port. The simplest way is the supplied job
    script, which passes every `NASQAR_CONTAINER_*` variable into the container and sets
    up the private space:
@@ -29,6 +33,8 @@ proxy: Shiny requires an HTTP/1.1 WebSocket upgrade.
    ```bash
    home="$SCRATCH/nasqar2"
    mkdir -p "$home/runs/$SLURM_JOB_ID" "$home/projects" "$home/r-library/R-4.3"
+   export SINGULARITYENV_NASQAR_CONTAINER_AUTH_TOKEN="${password}"
+   export APPTAINERENV_NASQAR_CONTAINER_AUTH_TOKEN="${password}"
    singularity run --cleanenv \
      --env "SLURM_JOB_ID=$SLURM_JOB_ID" \
      --env "SLURM_CPUS_PER_TASK=$SLURM_CPUS_PER_TASK" \
@@ -51,7 +57,8 @@ directory. The immutable image and its root UI are not modified.
 
 After starting an OOD session, verify these URLs in the same browser tab:
 
-- `/rnode/<node>/<port>/`
+- `/rnode/<node>/<port>/` in a private window: HTTP 403, access token required
+- `/rnode/<node>/<port>/` after "Connect to NASQAR2"
 - `/rnode/<node>/<port>/_next/static/...`
 - `/rnode/<node>/<port>/GeneCountMerger/`
 - `/rnode/<node>/<port>/GeneCountMerger/websocket/` (HTTP 101 while connected)
