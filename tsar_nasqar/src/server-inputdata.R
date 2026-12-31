@@ -184,7 +184,7 @@ inputDataReactive <- reactive({
         seqdata <- read_csv(inFile)
         print("uploaded seqdata")
         if (ncol(seqdata) == 1) { # if file appears not to work as csv try tsv
-            seqdata <- read.tsv(inFile, header = TRUE, row.names = 1)
+            seqdata <- read_tsv(inFile)
             print("changed to tsv, uploaded seqdata")
         }
 
@@ -259,6 +259,43 @@ output$fileUploaded <- reactive({
 outputOptions(output, "fileUploaded", suspendWhenHidden = FALSE)
 
 # after the data is uploaded or example data is selected, analyze the data
+deseq_unavailable <- "DESeq2 results are not available for this data (DESeq2 needs raw integer counts, at least two groups and replicates). The limma results are not affected."
+
+# DESeq2 on the cleaned count matrix: rows in the order of `unique_ids`, missing values
+# already 0, one column per sample of `sampledata`. Where the data does not
+# allow DESeq2 (log or normalised values, one group, no replicates) the reason
+# is shown and NULL is returned, so the rest of the analysis is still delivered.
+run_deseq_step <- function(countdata, sampledata, unique_ids) {
+    sample_ids <- as.character(sampledata$sampleid)
+    counts <- as.matrix(countdata[, sample_ids, drop = FALSE])
+    rownames(counts) <- as.character(unique_ids)
+    reason <- if (!is.numeric(counts)) {
+        "the expression columns are not numeric"
+    } else if (any(counts < 0) || any(counts %% 1 != 0)) {
+        "it needs raw integer counts, and the expression values are not (they look normalised or log-transformed)"
+    } else if (length(unique(sampledata$group)) < 2) {
+        "there is only one group"
+    }
+    dds <- NULL
+    if (is.null(reason)) {
+        storage.mode(counts) <- "integer"
+        samples <- data.frame(row.names = sample_ids, condition = factor(sampledata$group))
+        dds <- tryCatch(
+            DESeq(DESeqDataSetFromMatrix(counts, colData = samples, design = ~condition)),
+            error = function(e) {
+                reason <<- trimws(gsub("[[:space:]]+", " ", conditionMessage(e)))
+                NULL
+            }
+        )
+    }
+    if (is.null(dds)) {
+        showNotification(paste0("DESeq2 was not run: ", sub("[.]$", "", reason), ". The other results are not affected."),
+            type = "warning", duration = 20
+        )
+    }
+    dds
+}
+
 analyzeDataReactive <-
     eventReactive(input$upload_data,
         ignoreNULL = FALSE,
@@ -346,7 +383,10 @@ analyzeDataReactive <-
 
                 # split expression names into groups
                 sampleid <- colnames(alldata[, tmpexprcols])
-                tmpnames <- do.call(rbind, strsplit(sampleid, "_", fixed = TRUE))
+                validate(need(all(lengths(strsplit(sampleid, "_", fixed = TRUE)) >= 2),
+                    message = "Every expression column must be named group_replicate (for example control_1, control_2, treated_1): the text before the first underscore is the group."
+                ))
+                tmpnames <- do.call(rbind, lapply(strsplit(sampleid, "_", fixed = TRUE), function(parts) parts[1:2]))
                 group_names <- unique(tmpnames[, 1])
                 group <- tmpnames[, 1]
                 rep_id <- tmpnames[, 2]
@@ -419,15 +459,8 @@ analyzeDataReactive <-
 
                     ### DESeq2
 
-                    samples <- data.frame(row.names = sampledata$sampleid, condition = sampledata$group)
-                    dataCounts <- data.frame(inputDataReactive()$data, row.names = 1)
-                    dataCounts <- data.frame(sapply(dataCounts, as.integer))
-                    dataCounts <- dataCounts[, which(names(dataCounts) %in% sampledata$sampleid)]
-                    row.names(dataCounts) <- geneids$unique_id
-
                     setProgress(value = 0.7)
-                    dds <- DESeqDataSetFromMatrix(dataCounts, colData = samples, design = ~condition)
-                    dds <- DESeq(dds)
+                    dds <- run_deseq_step(countdata, sampledata, geneids$unique_id)
                     # res <- results(dds)
 
                     setProgress(value = 1)
@@ -590,16 +623,8 @@ analyzeDataReactive <-
                     setProgress(value = 0.6, detail = "Performing DESeq2 ...")
                     ### DESeq2
 
-                    samples <- data.frame(row.names = sampledata$sampleid, condition = sampledata$group)
-                    dataCounts <- data.frame(inputDataReactive()$data, row.names = 1)
-                    dataCounts <- data.frame(sapply(dataCounts, as.integer))
-                    dataCounts <- dataCounts[, which(names(dataCounts) %in% sampledata$sampleid)]
-                    row.names(dataCounts) <- geneids$unique_id
-
-                    dds <- DESeqDataSetFromMatrix(dataCounts, colData = samples, design = ~condition)
                     setProgress(value = 0.7)
-
-                    dds <- DESeq(dds)
+                    dds <- run_deseq_step(countdata, sampledata, geneids$unique_id)
                     setProgress(value = 1)
                     # res <- results(dds)
                     # browser()
@@ -655,35 +680,36 @@ output$analysisoutput <- DT::renderDataTable({
 output$analysisoutput_deseq <- DT::renderDataTable({
     print("output$analysisoutput_deseq")
 
-    res <- getDeseqResults()
-    res <- data.frame(res)
-    res[, sapply(res, is.numeric)] <- signif(res[, sapply(res, is.numeric)], 3)
-
     data_analyzed <- analyzeDataReactive()
     tmpdat <- data_analyzed$results
 
+    # The choices are refreshed before the results are read: a test left
+    # selected from a previous dataset would otherwise fail here every time
+    # and the list would never be updated.
     tmptests <- unique(as.character(tmpdat$test))
-    # tmptests = unique(as.character(res$test))
     tmptests_ma <- c("All", tmptests)
-    # browser()
-    updateSelectizeInput(session, "analysisres_test_deseq",
-        choices = tmptests_ma, selected = ifelse(input$analysisres_test_deseq == "", tmptests_ma[1], input$analysisres_test_deseq)
-    )
+    selected_test <- if (isTRUE(input$analysisres_test_deseq %in% tmptests_ma)) input$analysisres_test_deseq else tmptests_ma[1]
+    updateSelectizeInput(session, "analysisres_test_deseq", choices = tmptests_ma, selected = selected_test)
+
+    res <- getDeseqResults()
+    res <- data.frame(res)
+    res[, sapply(res, is.numeric)] <- signif(res[, sapply(res, is.numeric)], 3)
 
     DT::datatable(res)
 })
 
 getDeseqResults <- function() {
     getresults <- analyzeDataReactive()
+    validate(need(!is.null(getresults$dds), deseq_unavailable))
 
-    if (input$analysisres_test_deseq == "All" || input$analysisres_test_deseq == "") {
+    groups <- unlist(strsplit(input$analysisres_test_deseq, "/"))
+    if (input$analysisres_test_deseq == "All" || input$analysisres_test_deseq == "" ||
+        !all(groups %in% levels(getresults$dds$condition))) {
         res <- results(getresults$dds)
     } else {
-        groups <- unlist(strsplit(input$analysisres_test_deseq, "/"))
         contrast <- c("condition", groups[1], groups[2])
         res <- results(getresults$dds, contrast = contrast)
     }
-    browser()
     return(res)
 }
 
@@ -703,7 +729,6 @@ output$downloadResults_CSV_deseq <- downloadHandler(
         # browser()
         res <- getDeseqResults()
         res <- data.frame(res)
-        browser()
         write.csv(res, file, row.names = TRUE)
     }
 )
@@ -714,6 +739,7 @@ output$downloadResults_CSV_deseqAll <- downloadHandler(
     },
     content = function(file) {
         getresults <- analyzeDataReactive()
+        validate(need(!is.null(getresults$dds), deseq_unavailable))
         groups <- resultsNames(getresults$dds)
         groups <- gsub("condition_", "", groups)
         groups <- groups[groups != "Intercept"]
@@ -733,7 +759,6 @@ output$downloadResults_CSV_deseqAll <- downloadHandler(
             allResultsDf <- cbind(allResultsDf, res)
         }
 
-        browser()
         write.csv(allResultsDf, file, row.names = TRUE)
     }
 )

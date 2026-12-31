@@ -158,7 +158,7 @@ output$highLowThresholdsUI <- renderUI({
 
 
 observe({
-  filterCellsReactive()
+  run_step(filterCellsReactive(), "vlnplot", "Filtering the cells")
 })
 
 filterCellsReactive <-
@@ -190,7 +190,7 @@ filterCellsReactive <-
       
       #####
       #v3
-      for (i in 1:length(input$subsetNames)) {
+      for (i in seq_along(input$subsetNames)) {
         varName = input$subsetNames[i]
         expr <- FetchData(object = pbmc, vars = varName)
         

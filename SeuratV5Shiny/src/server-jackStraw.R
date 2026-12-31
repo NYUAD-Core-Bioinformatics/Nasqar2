@@ -1,6 +1,6 @@
 
 observe({
-  jackStrawReactive()
+  run_step(jackStrawReactive(), "jackStrawPlot", "JackStraw")
 })
 
 jackStrawReactive <-

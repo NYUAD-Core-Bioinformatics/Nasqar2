@@ -1,7 +1,7 @@
 
 
 observe({
-  findVariableGenesReactive()
+  run_step(findVariableGenesReactive(), "filterNormSelectTab", "Normalisation and variable-gene selection")
 })
 
 findVariableGenesReactive <-
@@ -78,7 +78,7 @@ output$varGenesPrint <- renderText({
 
 
 observe({
-  sctransformReactive()
+  run_step(sctransformReactive(), "filterNormSelectTab", "SCTransform")
 })
 
 sctransformReactive <-

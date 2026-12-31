@@ -52,7 +52,17 @@ observeEvent(input$data_file_type, {
     if (!identical(input$data_file_type, restored_file_type())) restored_input(NULL)
 }, ignoreInit = TRUE)
 
-inputDataReactive <- reactive({
+# A hand-off link whose file is gone, or that was cut short, is explained to
+# the user; the bare error used to end the session as the page loaded.
+exchange_file <- function(token) {
+    path <- tryCatch(validate_exchange_path(decryptUrlParam(token)), error = function(e) NULL)
+    shiny::validate(need(!is.null(path),
+        "The table handed over by the other application is no longer available (the link is old or incomplete). Upload the file here instead."))
+    path
+}
+
+# nasqar_guard(): any other error while reading the input is reported too.
+inputDataReactive <- reactive(nasqar_guard(what = "Reading the input table", {
     print("inputting data")
 
     query <- parseQueryString(session$clientData$url_search)
@@ -91,9 +101,7 @@ inputDataReactive <- reactive({
     )
 
     if (!is.null(query[["countsdata"]])) {
-        inFile <- validate_exchange_path(
-            decryptUrlParam(query[["countsdata"]])
-        )
+        inFile <- exchange_file(query[["countsdata"]])
         data <- normalize_enrichment_columns(
             nasqar_read_table(inFile, de_table_expected, check = de_table_check,
                               label = "results table", check.names = FALSE)
@@ -143,7 +151,7 @@ inputDataReactive <- reactive({
         }
         return(NULL)
     }
-})
+}))
 
 
 output$countdataDT <- renderDataTable(

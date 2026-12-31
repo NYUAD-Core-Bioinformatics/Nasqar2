@@ -1,6 +1,21 @@
-activate_dada_results <- function(seq_type) {
+# Show a DADA2 result, whether it was just computed or came from the cache:
+# the project's result files and the merged-reads sample list follow it.
+activate_dada_results <- function(seq_type, result, project_path) {
+    saveRDS(result, file.path(project_path, "dada2-results.rds"))
+    write.csv(result$track, file.path(project_path, "read-tracking.csv"))
+    write.csv(
+        result$seqtab.nochim,
+        file.path(project_path, "sequence-table-nochim.csv")
+    )
     shinyjs::show(selector = "a[data-value=\"errorRatesTab\"]")
     if (identical(seq_type, "paired")) {
+        if (!is.data.frame(result$mergers)) {
+            updateSelectInput(
+                session,
+                "selSample4margePairedReadsTab",
+                choices = names(result$mergers)
+            )
+        }
         shinyjs::show(selector = "a[data-value=\"margePairedReadsTab\"]")
         js$addStatusIcon("margePairedReadsTab", "done")
     }
@@ -89,7 +104,7 @@ reactiveInputData <- eventReactive(input$runDADA2, {
         cached_result <- tryCatch(readRDS(cache_file), error = function(e) NULL)
         if (!is.null(cached_result)) {
             my_values$cache_status <- paste("Loaded cached DADA2 result:", cache_key)
-            activate_dada_results(seq_type)
+            activate_dada_results(seq_type, cached_result, project_path)
             return(cached_result)
         }
     }
@@ -142,6 +157,32 @@ reactiveInputData <- eventReactive(input$runDADA2, {
         }
         rownames(filtered_counts) <- sample_names
 
+        # filterAndTrim() writes no file for a sample left without reads (a
+        # negative control, or reads shorter than the truncation length): the
+        # run continues with the other samples.
+        kept <- file.exists(filt_fs)
+        if (identical(seq_type, "paired")) kept <- kept & file.exists(filt_rs)
+        if (!any(kept)) {
+            js$addStatusIcon("filter_and_trim_tab", "fail")
+            validate(need(FALSE,
+                "No reads passed filtering in any sample. Lower the truncation lengths (they must not exceed the read length) or raise the maximum expected errors."))
+        }
+        if (!all(kept)) {
+            showNotification(
+                sprintf("No reads passed filtering in %s: left out of the following steps (0 reads in the read-tracking table).",
+                        paste(sample_names[!kept], collapse = ", ")),
+                type = "warning", duration = NULL
+            )
+            filt_fs <- filt_fs[kept]
+            if (identical(seq_type, "paired")) filt_rs <- filt_rs[kept]
+        }
+        # one value per sample of the run, 0 for a sample left out above
+        per_sample <- function(values) {
+            all_samples <- stats::setNames(numeric(length(sample_names)), sample_names)
+            all_samples[names(filt_fs)] <- values
+            all_samples
+        }
+
         shiny::setProgress(value = 0.25, detail = "Learning forward-read errors")
         err_f <- learnErrors(filt_fs, multithread = workers)
         err_r <- NULL
@@ -163,11 +204,6 @@ reactiveInputData <- eventReactive(input$runDADA2, {
                 dada_rs,
                 filt_rs,
                 verbose = TRUE
-            )
-            updateSelectInput(
-                session,
-                "selSample4margePairedReadsTab",
-                choices = names(mergers)
             )
         }
 
@@ -204,10 +240,10 @@ reactiveInputData <- eventReactive(input$runDADA2, {
             }
             track <- cbind(
                 filtered_counts,
-                denoised_f,
-                denoised_r,
-                merged,
-                rowSums(sequence_table_nochim)
+                per_sample(denoised_f),
+                per_sample(denoised_r),
+                per_sample(merged),
+                per_sample(rowSums(sequence_table_nochim))
             )
             colnames(track) <- c(
                 "input",
@@ -220,8 +256,8 @@ reactiveInputData <- eventReactive(input$runDADA2, {
         } else {
             track <- cbind(
                 filtered_counts,
-                denoised_f,
-                rowSums(sequence_table_nochim)
+                per_sample(denoised_f),
+                per_sample(rowSums(sequence_table_nochim))
             )
             colnames(track) <- c("input", "filtered", "denoisedF", "nonchim")
         }
@@ -244,17 +280,11 @@ reactiveInputData <- eventReactive(input$runDADA2, {
         result$mergers <- mergers
     }
 
-    saveRDS(result, file.path(project_path, "dada2-results.rds"))
-    write.csv(track, file.path(project_path, "read-tracking.csv"))
-    write.csv(
-        sequence_table_nochim,
-        file.path(project_path, "sequence-table-nochim.csv")
-    )
     cache_tmp <- paste0(cache_file, ".tmp-", Sys.getpid())
     saveRDS(result, cache_tmp)
     if (!file.rename(cache_tmp, cache_file)) unlink(cache_tmp)
     my_values$cache_status <- paste("Saved DADA2 cache:", cache_key)
-    activate_dada_results(seq_type)
+    activate_dada_results(seq_type, result, project_path)
     result
 })
 

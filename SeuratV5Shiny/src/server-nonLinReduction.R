@@ -1,6 +1,6 @@
 
 observe({
-  tsneReactive()
+  run_step(tsneReactive(), "nonLinReductTab", "tSNE")
 })
 
 tsneReactive <-
@@ -41,7 +41,7 @@ tsneReactive <-
   )
 
 observe({
-  umapReactive()
+  run_step(umapReactive(), "nonLinReductTab", "UMAP")
 })
 
 umapReactive <-
@@ -144,7 +144,7 @@ outputOptions(output, 'clustercellsavailable', suspendWhenHidden=FALSE)
 
 
 observe({
-  cellsInClusterReactive()
+  run_step(cellsInClusterReactive(), "nonLinReductTab", "Listing the cells of the cluster")
 })
 
 

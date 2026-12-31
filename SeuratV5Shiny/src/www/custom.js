@@ -36,6 +36,7 @@ shinyjs.addStatusIcon = function(params)
     <path class="xmark__check" fill="none" d="M16 16 36 36 M36 16 16 36"/></svg>');
         $("button.btn").addClass("button-3d");
         $("button.btn").removeAttr("disabled");
+        $("a.btn").removeClass("hidden");
         break;
       case 'next':
         menuitem.append('<span class="badge" style="float: right; background-color:#4877d2">Next</span>');

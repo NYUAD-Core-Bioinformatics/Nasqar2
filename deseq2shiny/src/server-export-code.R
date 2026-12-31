@@ -70,6 +70,8 @@ generateREADME <- function(timestamp, script_filename, data_files_list, plot_lis
 # Note: For string values, we return the raw string without quotes
 # because the template files already have quotes around string placeholders
 formatRValue <- function(value) {
+  # A character vector as R code, with quotes and backslashes escaped
+  quoted_vector <- function(x) paste0("c(", paste(encodeString(x, quote = '"'), collapse = ", "), ")")
   if (is.null(value)) {
     return("NULL")
   } else if (is.character(value)) {
@@ -79,7 +81,7 @@ formatRValue <- function(value) {
       return("NULL")
     } else if (length(value) > 1) {
       # Return as c("val1", "val2", ...) - templates don't have quotes for these
-      return(paste0('c("', paste(value, collapse = '", "'), '")'))
+      return(quoted_vector(value))
     } else {
       # Single string - return without quotes (template already has them)
       # e.g., template has: NAME <- "{{name}}"
@@ -108,14 +110,17 @@ formatRValue <- function(value) {
     }
     if (!is.null(names(value)) && length(names(value)) > 0) {
       # Named list
-      items <- sapply(names(value), function(n) {
-        item_value <- value[[n]]
+      # The names are written as strings: a name such as Conditions_KO-1_vs_WT
+      # (from a level called KO-1) is not a valid bare name in list().
+      items <- sapply(seq_along(value), function(index) {
+        n <- encodeString(names(value)[index], quote = '"')
+        item_value <- value[[index]]
         if (is.character(item_value) && length(item_value) > 1) {
           # Character vector (e.g., contrast)
-          paste0(n, ' = c("', paste(item_value, collapse = '", "'), '")')
+          paste0(n, ' = ', quoted_vector(item_value))
         } else if (is.character(item_value)) {
           # Single string
-          paste0(n, ' = "', item_value, '"')
+          paste0(n, ' = ', encodeString(item_value, quote = '"'))
         } else {
           # Other types
           paste0(n, ' = ', formatRValue(item_value))
@@ -126,7 +131,7 @@ formatRValue <- function(value) {
       # Unnamed list
       items <- sapply(value, function(item) {
         if (is.character(item)) {
-          paste0('c("', paste(item, collapse = '", "'), '")')
+          quoted_vector(item)
         } else {
           formatRValue(item)
         }

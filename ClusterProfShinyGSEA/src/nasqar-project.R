@@ -125,6 +125,27 @@ nasqar_project_unique_name <- function(app, name, owned = NULL,
     paste0(safe, "-", i)
 }
 
+# The project name this session writes under, checked at the time of the
+# write. The name shown when the page opened may since have been taken by
+# another session (two tabs both start with the same default name): the
+# session then writes to a free name (name-2, ...) instead of over the other
+# project, and is told so once.
+nasqar_project_session_name <- function(app, name, session = shiny::getDefaultReactiveDomain(),
+                                        fallback = "project") {
+    wanted <- nasqar_project_sanitize(name, fallback)
+    if (is.null(session) || !nasqar_project_available(app)) return(wanted)
+    free <- nasqar_project_unique_name(app, wanted, owned = session$userData$nasqar_project_last_dir,
+                                       fallback = fallback)
+    if (!identical(free, wanted) && !identical(session$userData$nasqar_project_renamed_to, free)) {
+        session$userData$nasqar_project_renamed_to <- free
+        shiny::showNotification(
+            sprintf("Saved as project '%s': the name '%s' is already used by another project.", free, wanted),
+            type = "warning", duration = 12
+        )
+    }
+    free
+}
+
 # Roots a Browse dialog may show: the read-only data root and the private
 # space itself, so results saved by one application (a merged count matrix, a
 # Seurat object, a DESeq2 table) can be picked as the input of another.
@@ -1334,6 +1355,21 @@ nasqar_input_problem <- function(message, expected, path = NULL, label = "file")
     shiny::validate(shiny::need(FALSE, paste0(message, " Expected: ", paste(expected, collapse = "; "), ".")))
 }
 
+# Evaluate `expr` (one step of an analysis). An ordinary R error is shown to
+# the user and turned into a validation error: outputs display the message and
+# an observer that reaches it is skipped, where the bare error would have ended
+# the whole session. req()/validate() conditions pass through unchanged.
+nasqar_guard <- function(expr, what = "This step") {
+    tryCatch(expr, error = function(error) {
+        if (inherits(error, "shiny.silent.error")) stop(error)
+        message <- sprintf("%s failed: %s", what, conditionMessage(error))
+        if (!is.null(shiny::getDefaultReactiveDomain())) {
+            shiny::showNotification(message, type = "error", duration = NULL)
+        }
+        shiny::validate(shiny::need(FALSE, message))
+    })
+}
+
 # Read a delimited table (tab, comma or semicolon, detected from the header
 # line) and check it with `check(df)`, which returns NULL or a message.
 # Every failure goes through nasqar_input_problem(). `...` reaches read.csv.
@@ -1352,10 +1388,23 @@ nasqar_read_table <- function(path, expected, check = NULL, label = "file", head
     separators <- c("\t", ",", ";")
     fields <- vapply(separators, function(sep) length(strsplit(first_line, sep, fixed = TRUE)[[1]]), integer(1))
     sep <- separators[which.max(fields)]
-    df <- tryCatch(utils::read.csv(path, sep = sep, header = header, stringsAsFactors = FALSE, ...),
-                   error = function(error) error)
+    # Column names stay as written in the file (WT-1 is not turned into WT.1),
+    # so they still match sample names given elsewhere; only blank or repeated
+    # names are repaired. A caller that needs syntactic names passes
+    # check.names = TRUE.
+    read_args <- utils::modifyList(
+        list(file = path, sep = sep, header = header, stringsAsFactors = FALSE, check.names = FALSE),
+        list(...)
+    )
+    df <- tryCatch(do.call(utils::read.csv, read_args), error = function(error) error)
     if (inherits(df, "error")) {
         nasqar_input_problem(paste("The file could not be parsed:", conditionMessage(df)), expected, path, label)
+    }
+    if (!isTRUE(read_args$check.names) && ncol(df)) {
+        column_names <- trimws(colnames(df))
+        blank <- is.na(column_names) | !nzchar(column_names)
+        column_names[blank] <- if (sum(blank) == 1L) "X" else paste0("X", seq_len(sum(blank)))
+        colnames(df) <- make.unique(column_names)
     }
     if (!is.null(check)) {
         problem <- check(df)

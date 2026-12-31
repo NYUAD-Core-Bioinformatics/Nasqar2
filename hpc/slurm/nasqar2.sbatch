@@ -51,8 +51,15 @@ if [[ ! -f "$sif" ]]; then
     exit 1
 fi
 
-mkdir -p "$runtime_dir" "$r_library" "$projects_root"
-chmod 700 "$r_library" "$projects_root"
+mkdir -p "$runtime_dir"
+# Only directories created here are made private: an R library shared between
+# users (NASQAR_HOST_R_LIBRARY) keeps the permissions its owner gave it.
+for private_dir in "$r_library" "$projects_root"; do
+    if [[ ! -d "$private_dir" ]]; then
+        mkdir -p "$private_dir"
+        chmod 700 "$private_dir"
+    fi
+done
 
 # Input files the applications may read in place (mounted read-only): the
 # directory containing NASQAR_HOST_HOME. A home directory is never mounted as a

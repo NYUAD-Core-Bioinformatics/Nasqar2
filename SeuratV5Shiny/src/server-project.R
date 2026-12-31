@@ -22,14 +22,21 @@ observeEvent(inputDataReactive(), {
   }
   dir <- seurat_project_directory(project_name)
   label <- if (identical(input$data_file_type, "privateSpace")) basename(input$private_data_path) else input$data_file_type
-  nasqar_project_state_write(
-    dir, project_app, nasqar_project_name(dir), "loaded",
-    input_label = label, source_type = input$data_file_type,
-    private_data_path = input$private_data_path, projectname = project_name,
-    mincells = input$mincells, mingenes = input$mingenes
-  )
-  project_refresh(nasqar_project_name(dir))
   pending <- restore_pending()
+  # Reopening a project that already holds a saved Seurat object loads its
+  # input the same way: its saved stage must not fall back to "loaded", or the
+  # object would no longer be offered the next time the project is opened.
+  reopening_object <- !is.null(pending) && identical(pending$stage, "seurat") &&
+    file.exists(pending$object_file %||% "")
+  if (!reopening_object) {
+    nasqar_project_state_write(
+      dir, project_app, nasqar_project_name(dir), "loaded",
+      input_label = label, source_type = input$data_file_type,
+      private_data_path = input$private_data_path, projectname = project_name,
+      mincells = input$mincells, mingenes = input$mingenes
+    )
+  }
+  project_refresh(nasqar_project_name(dir))
   if (!is.null(pending)) {
     restore_pending(NULL)
     if (identical(pending$stage, "seurat") && file.exists(pending$object_file %||% "")) {

@@ -148,7 +148,10 @@ metadataFileReactive <- reactive({
         "Column 1: sample names, exactly matching the column names of the counts table",
         "Every following column: one experimental factor (e.g. condition, batch) with its value per sample"
     )
+    # Factor names go into the design formula, so they are made syntactic;
+    # the sample names are values in column 1 and stay as written.
     fileContent <- nasqar_read_table(inFile[1], metadata_expected, label = "metadata file",
+        check.names = TRUE,
         check = function(df) {
             if (ncol(df) < 2) return("The table has fewer than 2 columns (is the separator a comma or a tab?)")
             if (!nrow(df)) return("The table has a header but no rows.")

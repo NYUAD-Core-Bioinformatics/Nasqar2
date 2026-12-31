@@ -21,6 +21,19 @@ counts_separator <- function(path) {
   c("\t", ",", ";")[which.max(fields)]
 }
 
+# Run one analysis step from its observer. An R error in the step is shown to
+# the user and the step's menu entry is marked failed, which also gives back
+# the buttons the "loading" status disabled; left unhandled, the error would
+# end the whole session. req()/validate() conditions pass through.
+run_step <- function(step, tab, what) {
+  tryCatch(step, error = function(e) {
+    if (inherits(e, "shiny.silent.error")) stop(e)
+    js$addStatusIcon(tab, "fail")
+    showNotification(paste0(what, " failed: ", conditionMessage(e)), type = "error", duration = NULL)
+    NULL
+  })
+}
+
 # Read a genes x cells counts table: checked with nasqar_read_table(), then the
 # first column becomes the row names, exactly as read.csv(row.names = 1) produced.
 read_counts_matrix <- function(path, ...) {
@@ -339,7 +352,7 @@ outputOptions(output, 'fileUploaded', suspendWhenHidden=FALSE)
 
 
 observe({
-  initSeuratObjReactive()
+  run_step(initSeuratObjReactive(), "datainput", "Creating the Seurat object")
 })
 
 initSeuratObjReactive <-

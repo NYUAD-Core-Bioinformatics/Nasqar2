@@ -32,6 +32,12 @@ app_port="$(awk -v app="$app" '
     "$repo_root/supervisord.conf")"
 [[ -n "$app_port" ]] || { echo "no [program:$app] with a port in supervisord.conf" >&2; exit 1; }
 port="${port:-$app_port}"
+# So does the directory it runs from: not always <app>/src (DEBrowser runs src/R).
+app_dir="$(awk -v app="$app" '
+    $0 == "[program:" app "]" { found = 1 }
+    found && match($0, /runApp\(.[^\047"]+/) { print substr($0, RSTART + 8, RLENGTH - 8); exit }' \
+    "$repo_root/supervisord.conf")"
+app_dir="${app_dir:-/srv/shiny-server/$app/src}"
 
 name="nasqar2-dev-$app"
 docker rm -f "$name" >/dev/null 2>&1 || true
@@ -46,6 +52,6 @@ fi
 
 tty=(); [[ -t 0 ]] && tty=(-it)
 echo "$app at http://localhost:$port/  (container $name; Ctrl-C to stop)"
-exec docker run --rm "${tty[@]}" --name "$name" -p "127.0.0.1:$port:$app_port" "${mounts[@]}" "${env[@]}" \
+exec docker run --rm ${tty[@]+"${tty[@]}"} --name "$name" -p "127.0.0.1:$port:$app_port" "${mounts[@]}" ${env[@]+"${env[@]}"} \
     nasqar2-all:latest \
-    /opt/conda/envs/merged_env/bin/R -e "shiny::runApp('/srv/shiny-server/$app/src', port=$app_port, host='0.0.0.0')"
+    /opt/conda/envs/merged_env/bin/R -e "shiny::runApp('$app_dir', port=$app_port, host='0.0.0.0')"

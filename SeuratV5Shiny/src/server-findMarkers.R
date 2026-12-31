@@ -24,7 +24,7 @@ observe({
 
 
 observe({
-  findClusterMarkersReactive()
+  run_step(findClusterMarkersReactive(), "findMarkersTab", "Finding cluster markers")
 })
 
 findClusterMarkersReactive <- eventReactive(input$findClusterMarkers, {
@@ -85,7 +85,7 @@ outputOptions(output, 'clusterMarkersAvailable', suspendWhenHidden=FALSE)
 
 
 observe({
-  findClusterMarkersVSReactive()
+  run_step(findClusterMarkersVSReactive(), "findMarkersTab", "Finding markers between clusters")
 })
 
 findClusterMarkersVSReactive <- eventReactive(input$findClusterMarkersVS, {
@@ -145,7 +145,7 @@ outputOptions(output, 'clusterMarkersVSAvailable', suspendWhenHidden=FALSE)
 
 # ALL MARKERS
 observe({
-  findClusterMarkersAllReactive()
+  run_step(findClusterMarkersAllReactive(), "findMarkersTab", "Finding all markers")
 })
 
 findClusterMarkersAllReactive <- eventReactive(input$findClusterMarkersAll, {
@@ -324,46 +324,53 @@ output$downloadFeaturePlot <- nasqar_download_handler(
 )
 
 
-observe({
-  if(input$viewCellBrowser > 0)
-  {
-    withProgress(message = "Generating UCSC Cell Browser data",{
-      
-      shiny::setProgress(value = 0.4, detail = "this might take long for big datasets ...")
-      
-      folderuuid = UUIDgenerate()
-      
-      folderpath = paste0(tempdir(),"/pbmcellbrowser-",folderuuid)
-      foldercbpath = paste0(getwd(),"/www/pbmcellbrowsercb-",folderuuid)
-      
-      tryCatch({
-        js$addStatusIcon("findMarkersTab","loading")
-        isolate({
-          pbmc = myValues$finalData$pbmc
-        })
-        
-        if(input$sctransformOption == 'defaultPath')
-        {
-          ExportToCellbrowser(pbmc, dir= folderpath, cb.dir=foldercbpath, reductions = "umap", markers.file = myValues$clusterFilePath)
-        }
-        else
-        {
-          ExportToCellbrowser(pbmc, dir= folderpath, cb.dir=foldercbpath, reductions = "umap", markers.file = myValues$clusterFilePath)
-        }
-        js$addStatusIcon("findMarkersTab","done")
-        
-        myValues$wwwcbpath = paste0(session$clientData$url_pathname,"pbmcellbrowsercb-",folderuuid,"/index.html?ds=",pbmc@project.name)
-        
-      }, error = function(e) {
-        print(e)
-      })
-      
-      
-      myValues$cellBrowserLinkExists = T
-      
-      
-    })
+# The UCSC Cell Browser export needs ExportToCellbrowser(), which Seurat 5 no
+# longer ships (it is in SeuratWrappers), and the cbBuild program of the
+# cellbrowser Python package to build the pages. Where either is missing the
+# button says so; a link is only offered after an export that worked.
+observeEvent(input$viewCellBrowser, {
+  myValues$cellBrowserLinkExists = F
+  ExportToCellbrowser <- if(exists("ExportToCellbrowser", mode = "function")) {
+    get("ExportToCellbrowser", mode = "function")
+  } else if(requireNamespace("SeuratWrappers", quietly = TRUE)) {
+    SeuratWrappers::ExportToCellbrowser
   }
+  missing_parts <- c(if(is.null(ExportToCellbrowser)) "the SeuratWrappers R package",
+                     if(!nzchar(Sys.which("cbBuild"))) "the cbBuild program of the cellbrowser Python package")
+  if(length(missing_parts) > 0)
+  {
+    showNotification(paste0("The UCSC Cell Browser export is not available on this instance: ",
+                            paste(missing_parts, collapse = " and "), " is not installed."),
+                     type = "error", duration = 15)
+    return()
+  }
+  pbmc = myValues$finalData$pbmc
+  if(is.null(pbmc))
+  {
+    showNotification("Find the cluster markers first.", type = "warning", duration = 10)
+    return()
+  }
+  withProgress(message = "Generating UCSC Cell Browser data",{
+
+    shiny::setProgress(value = 0.4, detail = "this might take long for big datasets ...")
+
+    folderuuid = UUIDgenerate()
+
+    folderpath = paste0(tempdir(),"/pbmcellbrowser-",folderuuid)
+    foldercbpath = paste0(getwd(),"/www/pbmcellbrowsercb-",folderuuid)
+
+    js$addStatusIcon("findMarkersTab","loading")
+    tryCatch({
+      ExportToCellbrowser(pbmc, dir= folderpath, cb.dir=foldercbpath, reductions = "umap", markers.file = myValues$clusterFilePath)
+
+      myValues$wwwcbpath = paste0(session$clientData$url_pathname,"pbmcellbrowsercb-",folderuuid,"/index.html?ds=",pbmc@project.name)
+      myValues$cellBrowserLinkExists = T
+      js$addStatusIcon("findMarkersTab","done")
+    }, error = function(e) {
+      js$addStatusIcon("findMarkersTab","fail")
+      showNotification(paste0("The Cell Browser export failed: ", conditionMessage(e)), type = "error", duration = NULL)
+    })
+  })
 })
 
 output$cellBrowserLinkExists <-

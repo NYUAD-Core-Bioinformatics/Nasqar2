@@ -75,7 +75,7 @@ observe({
 
 
 observe({
-  analyzeDataReactive()
+  run_step(analyzeDataReactive(), "qcFilterTab", "Computing the QC metrics")
 })
 
 analyzeDataReactive <-
@@ -103,10 +103,11 @@ analyzeDataReactive <-
                         pattern.genes <- grep(pattern = exprPattern, x = rownames(x = GetAssayData(object = pbmc)), value = TRUE)
                         
                         #v3
-                        if(length(pattern.genes) > 1)
-                          percent.pattern <- Matrix::colSums(x = pbmcRawData[pattern.genes, ]) / Matrix::colSums(x = pbmcRawData)
-                        else
-                          percent.pattern <- pbmcRawData[pattern.genes, ] / Matrix::colSums(x = pbmcRawData)
+                        # drop = FALSE: one matching gene, or none, still gives one value per cell
+                        if(length(pattern.genes) == 0)
+                          showNotification(paste0("The pattern '", exprPattern, "' matches no gene: percent.", exprName, " is 0 for every cell."),
+                                           type = "warning", duration = 15)
+                        percent.pattern <- Matrix::colSums(x = pbmcRawData[pattern.genes, , drop = FALSE]) / Matrix::colSums(x = pbmcRawData)
                         
                         pbmc <- AddMetaData(object = pbmc, metadata = percent.pattern, col.name = paste("percent.",exprName, sep = ""))
                         
@@ -176,8 +177,7 @@ analyzeDataReactive <-
 
 
 observe({
-
-  filterTextReactive()
+  run_step(filterTextReactive(), "qcFilterTab", "Reading the gene filter")
 })
 
 filterTextReactive <- eventReactive(input$addFilterPaste, {

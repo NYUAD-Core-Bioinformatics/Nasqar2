@@ -182,7 +182,9 @@ server <- function(input, output, session) {
     }
     current_project_name <- function() {
         name <- input$nasqar_project_name
-        if (private_space && !is.null(name) && nzchar(trimws(name))) trimws(name) else paste0("session-", session$token)
+        if (!(private_space && !is.null(name) && nzchar(trimws(name)))) return(paste0("session-", session$token))
+        # checked on every write: another session may have taken the name since
+        nasqar_project_session_name(project_app, trimws(name), session, fallback = "fpkm-project")
     }
     restored_data <- reactiveVal(NULL)
 
@@ -298,6 +300,8 @@ server <- function(input, output, session) {
         eventReactive(input$upload_data,
             ignoreNULL = FALSE,
             {
+            # an unexpected error is reported instead of ending the session
+            nasqar_guard(what = "Merging the FPKM files", {
                 inFile <- inputDataReactive()
                 if (is.null(inFile)) {
                     return(NULL)
@@ -427,7 +431,9 @@ server <- function(input, output, session) {
                     geneNames <- getNamesFromEnsembl(total$gene.ids, progress)
 
                     if (input$geneNameColumn == "add") {
-                        total <- as.data.frame(append(total, list(gene.names = geneNames), after = 1))
+                        # check.names = FALSE: the sample names stay as they are
+                        total <- data.frame(total[1], gene.names = geneNames, total[-1],
+                                            check.names = FALSE, stringsAsFactors = FALSE)
                     } else {
                         total[, 1] <- make.names(geneNames, unique = TRUE)
                         colnames(total)[1] <- "gene.names"
@@ -440,6 +446,7 @@ server <- function(input, output, session) {
 
 
                 return(list("data" = total))
+            })
             }
         )
 
@@ -448,45 +455,37 @@ server <- function(input, output, session) {
         progress$set(value = 0.3)
         progress$set(message = "Adding gene names ...")
 
+        genomes <- c("Homo_sapiens.GRCh38.81", "Homo_sapiens.GRCh38.84", "Mus_musculus.GRCm38.82",
+                     "Danio_rerio.GRCz10.84", "Drosophila_melanogaster.BDGP6.81")
+        genome <- input$refGenome
+        if (!isTRUE(genome %in% genomes)) stop("Select a reference genome for the gene names.")
+        mapping_file <- file.path("www", "exampleData", paste0(genome, ".Rda"))
+        if (!file.exists(mapping_file)) {
+            stop(sprintf("The gene-name table of %s is not installed on this instance.", genome))
+        }
+        mapping <- new.env(parent = emptyenv())
+        load(mapping_file, envir = mapping)
+        geneid2name <- mapping$geneid2name
 
-        if (input$refGenome == "Homo_sapiens.GRCh38.81") {
-            load("www/exampleData/Homo_sapiens.GRCh38.81.Rda")
-        } else if (input$refGenome == "Homo_sapiens.GRCh38.84") {
-            load("www/exampleData/Homo_sapiens.GRCh38.84.Rda")
-        } else if (input$refGenome == "Mus_musculus.GRCm38.82") {
-            load("www/exampleData/Mus_musculus.GRCm38.82.Rda")
-        } else if (input$refGenome == "Danio_rerio.GRCz10.84") {
-            load("www/exampleData/Danio_rerio.GRCz10.84.Rda")
-        } else if (input$refGenome == "Drosophila_melanogaster.BDGP6.81") {
-            load("www/Drosophila_melanogaster.BDGP6.81.Rda")
+        # One name per gene id, in the order of the table. An id the genome
+        # does not list keeps its id, so the table never loses or shifts rows.
+        ids <- as.character(ensNames)
+        geneNames <- as.character(geneid2name$gene_name)[match(ids, as.character(geneid2name$gene_id))]
+        unmatched <- is.na(geneNames) | !nzchar(geneNames)
+        if (all(unmatched)) {
+            stop(sprintf("None of the %d gene ids is listed for %s (for example %s). Select the genome the FPKM files were made with.",
+                         length(ids), genome, paste(shQuote(head(ids, 3)), collapse = ", ")))
+        }
+        if (any(unmatched)) {
+            geneNames[unmatched] <- ids[unmatched]
+            showNotification(sprintf("%d of %d gene ids are not listed for %s and keep their id as the gene name (for example %s).",
+                                     sum(unmatched), length(ids), genome,
+                                     paste(shQuote(head(ids[unmatched], 3)), collapse = ", ")),
+                             type = "warning", duration = 15)
         }
 
-
-        # using clusters to make it faster
-
-        # Calculate the number of cores
-        no_cores <- detectCores() - 1
-
-        # Initiate cluster
-        cl <- makeCluster(no_cores)
-
-        print(paste(format(Sys.time(), "%H:%M:%OS3"), ": Started Renaming ", length(ensNames), " genes"))
-
-        levelsList <- parallel::parLapply(cl, ensNames, function(x) {
-            return(geneid2name[geneid2name$gene_id == as.character(x), ]$gene_name)
-        })
-
-
-        print(paste(format(Sys.time(), "%H:%M:%OS3"), ": Finished renaming"))
-        stopCluster(cl)
-
-
-        progress$set(value = 0.8)
-
-        flatList <- unlist(levelsList)
-
         progress$set(value = 1)
-        return(flatList)
+        geneNames
     }
 
     # Function to convert FPKMs to TPMs
