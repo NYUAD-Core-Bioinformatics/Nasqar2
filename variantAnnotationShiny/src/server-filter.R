@@ -32,6 +32,11 @@ observeEvent(input$applyFilter, {
     js$addStatusIcon("filter_tab", "loading")
     reset_downstream("filter")
     spec <- current_filter_spec()
+    # Read once, so the filter, its cache key and the saved state agree.
+    applied_scope <- list(
+        chromosomes = input$chromosomes, regions = input$regions,
+        gene_list = input$gene_list, gene_flank = input$gene_flank
+    )
     overview <- my_values$overview
     genome <- my_values$genome
     base <- vcf_base_name(my_values$vcf_name)
@@ -92,6 +97,7 @@ observeEvent(input$applyFilter, {
     my_values$filtered_records <- outcome$written$records
     my_values$filtered_sample_counts <- outcome$written$sample_counts
     my_values$filter_spec <- spec
+    my_values$filter_scope <- applied_scope
     my_values$filter_notes <- outcome$notes
     my_values$filter_stats <- data.frame(
         Metric = c("Read mode", "Records scanned", "Records kept", "PASS only",

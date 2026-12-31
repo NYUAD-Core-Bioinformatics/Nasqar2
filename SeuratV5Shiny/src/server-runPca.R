@@ -1,5 +1,5 @@
 observe({
-  runPcaReactive()
+  run_step(runPcaReactive(), "runPcaTab", "PCA")
 })
 
 runPcaReactive <-

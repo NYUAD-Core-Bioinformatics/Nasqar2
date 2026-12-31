@@ -35,7 +35,8 @@ avo_data <- reactive({
         colnames(df)[1] <- "gene.id"
 
         if (input$gene_alias == "included") {
-            genes <- myValues$genenames[df$gene.id, ]
+            # as.character: numeric gene ids would index rows by position
+            genes <- myValues$genenames[as.character(df$gene.id), ]
             gene.name <- genes
             df <- cbind(df, gene.name)
         }

@@ -301,7 +301,11 @@ observeEvent(input$go_deselect_term, {
 }, ignoreInit = TRUE)
 
 
-output$gseGoTable <- renderDataTable({
+# Client-side table: the row checkboxes report DataTables row indices, which
+# are positions in the whole result only when the browser holds every row.
+# With server-side processing they are positions within the current page, so
+# a row ticked after paging, sorting or searching selected another term.
+output$gseGoTable <- DT::renderDataTable(server = FALSE, {
     gse_data <- gseGoReactive()
 
     if (!is.null(gse_data) && !is.null(gse_data$go_gse)) {
@@ -406,7 +410,11 @@ observeEvent(input$kegg_deselect_pathway, {
 }, ignoreInit = TRUE)
 
 
-output$gseKEGGTable <- renderDataTable(
+# Client-side table: the row checkboxes report DataTables row indices, which
+# are positions in the whole result only when the browser holds every row.
+# With server-side processing they are positions within the current page, so
+# a row ticked after paging, sorting or searching selected another term.
+output$gseKEGGTable <- DT::renderDataTable(server = FALSE, 
     {
         gse_data <- gseGoReactive()
 

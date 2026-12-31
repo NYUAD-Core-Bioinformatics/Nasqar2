@@ -205,7 +205,7 @@ geneExrReactive <- reactive({
 
 
     if (box_plot_sel_gene_type == "gene.name") {
-        gene.name <- myValues$genenames[filtered_new$gene, ]
+        gene.name <- myValues$genenames[as.character(filtered_new$gene), ]
         filtered_new <- cbind(filtered_new, gene.name)
     }
 

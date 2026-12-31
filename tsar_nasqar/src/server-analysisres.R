@@ -129,6 +129,13 @@ observe({
     data_results <- data_analyzed$results
 
     dds <- data_analyzed$dds
+    # no DESeq2 object (data that is not raw counts, or an RData file saved
+    # without one): the plots say so, instead of an error ending the session
+    if (is.null(dds)) {
+        output$plotma <- renderPlot(validate(need(FALSE, deseq_unavailable)))
+        output$plotcounts <- renderPlot(NULL)
+        return()
+    }
     res <- results(dds)
     ymax <- input$analysisres_ma_plot_ylim
 

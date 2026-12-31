@@ -79,6 +79,21 @@ if [[ -n "$base_path" ]]; then
 fi
 export NASQAR_CONTAINER_BASE_PATH="$base_path"
 
+# Access token. The portal listens on the compute node's network so that an
+# SSH tunnel or Open OnDemand can reach it, and so can every other user of
+# the cluster: it answers only a browser that presents this token. Open
+# OnDemand supplies its session password; otherwise one is generated here.
+auth_token="${NASQAR_CONTAINER_AUTH_TOKEN:-}"
+unset NASQAR_CONTAINER_AUTH_TOKEN
+if [[ -z "$auth_token" ]]; then
+    auth_token="$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n')"
+fi
+if [[ ! "$auth_token" =~ ^[A-Za-z0-9]{16,128}$ ]]; then
+    echo "The access token must be 16 to 128 letters and digits." >&2
+    exit 2
+fi
+auth_cookie="nasqar2_auth_$port"
+
 umask 077
 mkdir -p \
     "$runtime_dir"/cache \
@@ -131,7 +146,74 @@ if [[ -n "$base_path" ]]; then
     fi
 fi
 
+# The Shiny services listen on Unix sockets in a directory only this user can
+# enter, not on TCP ports: a local port would be open to every user of the
+# node and would collide with another NASQAR2 job on it.
+socket_dir="$(mktemp -d /tmp/nasqar2-sockets-XXXXXXXXXX 2>/dev/null)" || {
+    socket_dir="$runtime_dir/sockets"
+    mkdir -p "$socket_dir"
+    rm -f "$socket_dir"/*.sock
+}
+if ((${#socket_dir} > 70)); then
+    echo "Socket directory path is too long for a Unix socket: $socket_dir" >&2
+    exit 1
+fi
+
+# name, upstream port in /etc/nginx/nginx.conf, application directory
+services=(
+    "deseq2shiny 4001 /srv/shiny-server/deseq2shiny/src"
+    "ATACseqQCShniy 4002 /srv/shiny-server/ATACseqQCShniy/src"
+    "ClusterProfShinyGSEA 4003 /srv/shiny-server/ClusterProfShinyGSEA/src"
+    "ClusterProfShinyORA 4004 /srv/shiny-server/ClusterProfShinyORA/src"
+    "GeneCountMerger 4005 /srv/shiny-server/GeneCountMerger/src"
+    "SeuratV5Shiny 4006 /srv/shiny-server/SeuratV5Shiny/src"
+    "animalcules 4007 /srv/shiny-server/animalcules/src"
+    "dada2Shiny 4008 /srv/shiny-server/dada2Shiny/src"
+    "monocle3 4009 /srv/shiny-server/monocle3/src"
+    "DEBrowser 4010 /srv/shiny-server/DEBrowser/src/R"
+    "mergeFPKMs 4011 /srv/shiny-server/mergeFPKMs/src"
+    "tsar_nasqar 4012 /srv/shiny-server/tsar_nasqar/src"
+    "variantAnnotationShiny 4013 /srv/shiny-server/variantAnnotationShiny/src"
+)
+
+# Access control, placed at the top of the server block. A request passes with
+# the session cookie; /nasqar2-login?token=... sets that cookie and redirects
+# to the portal. /nasqar2-health only tells a startup check that nginx is up.
+auth_conf="$runtime_dir/nginx/access-control.conf"
+cat >"$auth_conf" <<EOF
+        set \$nasqar_denied 1;
+        set \$nasqar_login "\$uri?\$arg_token";
+        if (\$cookie_$auth_cookie = "$auth_token") { set \$nasqar_denied 0; }
+        if (\$nasqar_login = "/nasqar2-login?$auth_token") { set \$nasqar_denied 0; }
+        if (\$uri = "/nasqar2-health") { set \$nasqar_denied 0; }
+        if (\$uri = "/nasqar2-denied") { set \$nasqar_denied 0; }
+        if (\$nasqar_denied) { return 403; }
+        error_page 403 /nasqar2-denied;
+
+        location = /nasqar2-login {
+            add_header Set-Cookie "$auth_cookie=$auth_token; Path=$base_path/; HttpOnly; SameSite=Lax" always;
+            add_header Cache-Control "no-store" always;
+            add_header Referrer-Policy "no-referrer" always;
+            absolute_redirect off;
+            return 302 $base_path/;
+        }
+        location = /nasqar2-health {
+            access_log off;
+            return 204;
+        }
+        location = /nasqar2-denied {
+            internal;
+            default_type text/plain;
+            return 403 "NASQAR2: this portal needs its access token. Open the link in the job's connection.txt (or the Open OnDemand session page).\n";
+        }
+EOF
+
 nginx_conf="$runtime_dir/nginx/nginx.conf"
+upstream_edits=()
+for service in "${services[@]}"; do
+    read -r name service_port _ <<<"$service"
+    upstream_edits+=(-e "s|server[[:space:]]\+localhost:$service_port;|server unix:$socket_dir/$name.sock;|")
+done
 {
     printf 'pid %s;\n' "$runtime_dir/nginx/nginx.pid"
     printf 'error_log %s;\n' "$runtime_dir/logs/nginx-error.log"
@@ -139,7 +221,9 @@ nginx_conf="$runtime_dir/nginx/nginx.conf"
         -e '/^[[:space:]]*user[[:space:]].*;[[:space:]]*$/d' \
         -e 's|include[[:space:]]\+mime\.types;|include /etc/nginx/mime.types;|' \
         -e "s/listen[[:space:]]\\+80;/listen 0.0.0.0:$port;/" \
+        -e "/listen[[:space:]]\\+0\\.0\\.0\\.0:$port;/r $auth_conf" \
         -e "s|root[[:space:]]\+/usr/share/nginx/html;|root $ui_root;|" \
+        "${upstream_edits[@]}" \
         -e "/^[[:space:]]*http[[:space:]]*{/a\\
         access_log $runtime_dir/logs/nginx-access.log;\\
         client_body_temp_path $runtime_dir/nginx/client_body;\\
@@ -150,6 +234,13 @@ nginx_conf="$runtime_dir/nginx/nginx.conf"
         /etc/nginx/nginx.conf
 } > "$nginx_conf"
 
+# Nothing may be left that serves without the token or over a local port.
+if ! grep -q 'nasqar_denied' "$nginx_conf" ||
+    grep -Eq 'server[[:space:]]+(localhost|127\.0\.0\.1):' "$nginx_conf"; then
+    echo "Could not apply access control to the image's nginx configuration." >&2
+    exit 1
+fi
+
 r_bin="/opt/conda/envs/merged_env/bin/R"
 if [[ ! -x "$r_bin" ]]; then
     echo "R executable not found: $r_bin" >&2
@@ -158,7 +249,7 @@ fi
 
 declare -a child_pids=()
 declare -a service_names=()
-declare -a service_ports=()
+declare -a service_sockets=()
 
 cleanup() {
     local status=$?
@@ -167,41 +258,36 @@ cleanup() {
         kill "$pid" 2>/dev/null || true
     done
     wait 2>/dev/null || true
+    if [[ "$socket_dir" == /tmp/nasqar2-sockets-* ]]; then
+        rm -f "$socket_dir"/*.sock
+        rmdir "$socket_dir" 2>/dev/null || true
+    fi
     exit "$status"
 }
 trap cleanup EXIT INT TERM
 
 start_shiny() {
     local name="$1"
-    local service_port="$2"
-    local app_path="$3"
+    local app_path="$2"
+    local socket="$socket_dir/$name.sock"
 
     "$r_bin" --vanilla --slave -e \
-        "shiny::runApp('$app_path', port=$service_port, host='127.0.0.1', launch.browser=FALSE)" \
+        "shiny::runApp('$app_path', port=structure('$socket', mask=strtoi('077', 8L)), launch.browser=FALSE)" \
         >"$runtime_dir/logs/$name.log" 2>&1 &
 
     child_pids+=("$!")
     service_names+=("$name")
-    service_ports+=("$service_port")
+    service_sockets+=("$socket")
 }
 
-start_shiny deseq2shiny 4001 /srv/shiny-server/deseq2shiny/src
-start_shiny ATACseqQCShniy 4002 /srv/shiny-server/ATACseqQCShniy/src
-start_shiny ClusterProfShinyGSEA 4003 /srv/shiny-server/ClusterProfShinyGSEA/src
-start_shiny ClusterProfShinyORA 4004 /srv/shiny-server/ClusterProfShinyORA/src
-start_shiny GeneCountMerger 4005 /srv/shiny-server/GeneCountMerger/src
-start_shiny SeuratV5Shiny 4006 /srv/shiny-server/SeuratV5Shiny/src
-start_shiny animalcules 4007 /srv/shiny-server/animalcules/src
-start_shiny dada2Shiny 4008 /srv/shiny-server/dada2Shiny/src
-start_shiny monocle3 4009 /srv/shiny-server/monocle3/src
-start_shiny DEBrowser 4010 /srv/shiny-server/DEBrowser/src/R
-start_shiny mergeFPKMs 4011 /srv/shiny-server/mergeFPKMs/src
-start_shiny tsar_nasqar 4012 /srv/shiny-server/tsar_nasqar/src
-start_shiny variantAnnotationShiny 4013 /srv/shiny-server/variantAnnotationShiny/src
+for service in "${services[@]}"; do
+    read -r name _ app_path <<<"$service"
+    start_shiny "$name" "$app_path"
+done
 
-wait_for_port() {
+wait_for_socket() {
     local name="$1"
-    local service_port="$2"
+    local socket="$2"
     local service_pid="$3"
     local deadline=$((SECONDS + 300))
 
@@ -211,22 +297,21 @@ wait_for_port() {
             echo "See $runtime_dir/logs/$name.log" >&2
             return 1
         fi
-        if (exec 3<>"/dev/tcp/127.0.0.1/$service_port") 2>/dev/null; then
-            exec 3>&-
+        if [[ -S "$socket" ]]; then
             return 0
         fi
         sleep 1
     done
 
-    echo "Timed out waiting for $name on port $service_port." >&2
+    echo "Timed out waiting for $name to start listening." >&2
     echo "See $runtime_dir/logs/$name.log" >&2
     return 1
 }
 
 for index in "${!service_names[@]}"; do
-    wait_for_port \
+    wait_for_socket \
         "${service_names[$index]}" \
-        "${service_ports[$index]}" \
+        "${service_sockets[$index]}" \
         "${child_pids[$index]}"
 done
 
@@ -236,26 +321,29 @@ done
 nginx_pid=$!
 child_pids+=("$nginx_pid")
 
+# connection.txt holds the access token and is readable only by its owner
+# (umask 077). The job output can be readable by others, so it gets the same
+# text without the token.
 node_name="$(hostname -f 2>/dev/null || hostname)"
-if [[ -n "$base_path" ]]; then
-    cat >"$runtime_dir/connection.txt" <<EOF
-NASQAR2 node: $node_name
-NASQAR2 port: $port
-NASQAR2 browser base path: $base_path
-Open NASQAR2 from the Open OnDemand session page.
-EOF
-else
-    cat >"$runtime_dir/connection.txt" <<EOF
-NASQAR2 node: $node_name
-NASQAR2 port: $port
-NASQAR2 browser base path: /
-Tunnel from your workstation:
-ssh -N -L ${port}:${node_name}:${port} USER@LOGIN_HOST
-Then open: http://localhost:${port}
-EOF
-fi
+connection_info() {
+    local token="$1"
+    echo "NASQAR2 node: $node_name"
+    echo "NASQAR2 port: $port"
+    if [[ -n "$base_path" ]]; then
+        echo "NASQAR2 browser base path: $base_path"
+        echo "Open NASQAR2 from the Open OnDemand session page, or open:"
+        echo "$base_path/nasqar2-login?token=$token"
+    else
+        echo "NASQAR2 browser base path: /"
+        echo "Tunnel from your workstation:"
+        echo "ssh -N -L ${port}:${node_name}:${port} USER@LOGIN_HOST"
+        echo "Then open: http://localhost:${port}/nasqar2-login?token=$token"
+    fi
+}
+connection_info "$auth_token" >"$runtime_dir/connection.txt"
 
-cat "$runtime_dir/connection.txt"
+connection_info "ACCESS_TOKEN"
+echo "The link with the access token is in connection.txt in the runtime directory."
 echo "Runtime directory: $runtime_dir"
 
 while kill -0 "$nginx_pid" 2>/dev/null; do

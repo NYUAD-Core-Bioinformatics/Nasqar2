@@ -2,6 +2,38 @@ observe({
     compareReactive()
 })
 
+# The contrast named by the selectors right now: file name and specification.
+selected_contrast <- function() {
+    if (identical(input$resultNameOrFactor, "Result Names")) {
+        list(
+            filename = safe_file_name(paste(input$resultNamesInput, collapse = "_"), ".csv"),
+            spec = list(
+                method = "result_names",
+                contrast = list(as.vector(input$resultNamesInput))
+            )
+        )
+    } else {
+        list(
+            filename = safe_file_name(
+                paste0(input$factorNameInput, "_", input$condition1, "_vs_", input$condition2),
+                ".csv"
+            ),
+            spec = list(
+                method = "factor",
+                contrast = c(input$factorNameInput, input$condition1, input$condition2)
+            )
+        )
+    }
+}
+
+# The contrast the results on screen were computed for. Saving and downloading
+# name the results after this one, never after selectors changed since
+# "Get results" was pressed. A restored session has results but no record of
+# their contrast; the selectors, restored with them, are used then.
+computed_contrast <- function() {
+    if (!is.null(myValues$vsResultsContrast)) myValues$vsResultsContrast else selected_contrast()
+}
+
 compareReactive <- reactive({
     if (isTRUE(input$getDiffResVs > 0)) {
         withProgress(message = "Getting DESeq results , please wait ...", {
@@ -30,6 +62,7 @@ compareReactive <- reactive({
                 }
 
 
+                myValues$vsResultsContrast <- selected_contrast()
                 js$addStatusIcon("resultsTab", "done")
 
                 return(list("results" = myValues$vsResults, "conditions" = factorsStr))
@@ -126,6 +159,7 @@ observeEvent(myValues$dds, {
         return()
     }
     myValues$vsResults <- NULL
+    myValues$vsResultsContrast <- NULL
     filelist$file_list <- list()
     filelist$saved_at <- list()
     contrast_specs$specs <- list()
@@ -184,35 +218,9 @@ output$download_saved_all <- nasqar_download_handler(
 
 observeEvent(input$do, {
     req(compareReactive()$results)
-    if (input$resultNameOrFactor == "Result Names") {
-        filename <- safe_file_name(
-            paste(input$resultNamesInput, collapse = "_"),
-            ".csv"
-        )
-        contrast_specs$specs[[filename]] <- list(
-            method = "result_names",
-            contrast = list(as.vector(input$resultNamesInput))
-        )
-    } else {
-        filename <- safe_file_name(
-            paste0(
-                input$factorNameInput,
-                "_",
-                input$condition1,
-                "_vs_",
-                input$condition2
-            ),
-            ".csv"
-        )
-        contrast_specs$specs[[filename]] <- list(
-            method = "factor",
-            contrast = c(
-                input$factorNameInput,
-                input$condition1,
-                input$condition2
-            )
-        )
-    }
+    computed <- computed_contrast()
+    filename <- computed$filename
+    contrast_specs$specs[[filename]] <- computed$spec
 
     csv <- myValues$vsResults
     file <- file.path(session_dir, filename)
@@ -308,13 +316,7 @@ output$analysisRes_enrichGo <- renderUI({
 
 
 output$downloadVsCsv <- nasqar_download_handler(
-    filename = function() {
-        if (identical(input$resultNameOrFactor, "Result Names")) {
-            safe_file_name(paste(input$resultNamesInput, collapse = "_"), ".csv")
-        } else {
-            safe_file_name(paste0(input$factorNameInput, "_", input$condition1, "_vs_", input$condition2), ".csv")
-        }
-    },
+    filename = function() computed_contrast()$filename,
     content = function(file) {
         csv <- myValues$vsResults
 

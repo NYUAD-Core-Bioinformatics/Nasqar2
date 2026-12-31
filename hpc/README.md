@@ -73,6 +73,23 @@ ssh USER@LOGIN_HOST \
   'cat /path/to/nasqar2/runs/<job-id>/connection.txt'
 ```
 
+## Access control
+
+The portal listens on the compute node's network, where every user of the
+cluster can reach it, so it answers only a browser that holds the job's
+access token. `connection.txt` (readable only by you) gives the address to
+open, `http://localhost:<port>/nasqar2-login?token=<token>`; that stores the
+token in a cookie and redirects to the portal, and every other request
+without the cookie gets HTTP 403. The job output shows the same text with
+`ACCESS_TOKEN` in place of the token, because that file may be readable by
+others. A new token is generated for each job; `NASQAR_HOST_AUTH_TOKEN` (16
+to 128 letters and digits) sets one instead, which is how Open OnDemand passes
+its session password.
+
+The applications themselves listen on Unix sockets in a directory only you
+can enter, not on local ports, so other users of the node cannot reach them
+around the portal, and two NASQAR2 jobs can share a node.
+
 ## Variables
 
 The name says where a variable applies. `NASQAR_HOST_*` are settings of the
@@ -90,6 +107,7 @@ script passes it in. All are optional; defaults derive from `NASQAR_HOST_HOME`.
 | `NASQAR_HOST_R_LIBRARY` | `$NASQAR_HOST_HOME/r-library/R-4.3` | Private, writable R library |
 | `NASQAR_HOST_DATA_ROOT` | directory containing `NASQAR_HOST_HOME`; `NASQAR_HOST_HOME` itself when that directory is your home | Input data readable in place (mounted read-only) |
 | `NASQAR_HOST_PORT` | job-specific, 20000-39999 | Portal port on the compute node |
+| `NASQAR_HOST_AUTH_TOKEN` | generated for each job | Access token of the portal (see Access control) |
 | `NASQAR_HOST_SINGULARITY_MODULE` | `singularity` | Module to load |
 | `NASQAR_CONTAINER_BASE_PATH` | empty | URL prefix for Open OnDemand (see `ood/README.md`) |
 | `NASQAR_CONTAINER_VARIANT_ANNOTATION_CHUNK` | 50000 | Variant Annotation records annotated per chunk |

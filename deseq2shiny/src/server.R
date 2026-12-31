@@ -510,7 +510,10 @@ stateExportServer <- function(id, root_input, root_output, root_session) {
         if (!is.null(state_object$vsdColNames)) myValues$vsdColNames <- state_object$vsdColNames
         if (!is.null(state_object$vsdSva)) myValues$vsdSva <- state_object$vsdSva
         
-        if (!is.null(state_object$vsResults)) myValues$vsResults <- state_object$vsResults
+        if (!is.null(state_object$vsResults)) {
+            myValues$vsResults <- state_object$vsResults
+            myValues$vsResultsContrast <- NULL
+        }
         if (!is.null(state_object$status)) myValues$status <- state_object$status
         if (!is.null(state_object$heatmap_path)) myValues$heatmap_path <- state_object$heatmap_path
         

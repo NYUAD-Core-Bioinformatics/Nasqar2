@@ -85,8 +85,12 @@ Run the reported tunnel command on the workstation. Keep that terminal open:
 ssh -N -L PORT:COMPUTE_NODE:PORT USER@LOGIN_HOST
 ```
 
-Then open `http://localhost:PORT`. The tunnel command intentionally appears to
-remain active; it is forwarding traffic until stopped with `Ctrl+C`.
+Then open the address given in the connection file,
+`http://localhost:PORT/nasqar2-login?token=...`. It carries the job's access
+token: the portal refuses a browser that has not opened it, because other
+users of the cluster can reach the compute node. The tunnel command
+intentionally appears to remain active; it is forwarding traffic until stopped
+with `Ctrl+C`.
 
 ## Persistent and temporary storage
 

@@ -23,7 +23,9 @@ new_exchange_file <- function(extension = ".csv") {
 encryptUrlParam <- function(paramStr) {
     public_key_hex <- "42b3781d6907cd426b9c05cac7155cce15bb9385a602716f619529485dab6c28"
     public_key <- sodium::hex2bin(public_key_hex)
-    message <- serialize(paramStr, NULL)
+    # Plain text, never a serialized R object: the receiving app must not
+    # unserialize bytes that arrive in a URL.
+    message <- charToRaw(enc2utf8(paramStr))
     sodium::bin2hex(sodium::simple_encrypt(message, public_key))
 }
 
@@ -1054,6 +1056,9 @@ annotate_rsids <- function(gr, snplocs) {
         as.character(GenomeInfoDb::seqnames(gr))[is_snv],
         IRanges::ranges(gr)[is_snv]
     )
+    # Position of each query in `gr`: contigs that dbSNP lacks are pruned
+    # below, after which positions in `query` no longer line up with `gr`.
+    query$gr_index <- which(is_snv)
     query <- tryCatch({
         copy <- query
         GenomeInfoDb::seqlevelsStyle(copy) <- "NCBI"
@@ -1072,22 +1077,24 @@ annotate_rsids <- function(gr, snplocs) {
     if (is.null(snps) || !length(snps)) return(rsid)
     query_key <- paste(as.character(GenomeInfoDb::seqnames(query)), GenomicRanges::start(query))
     snp_key <- paste(as.character(GenomeInfoDb::seqnames(snps)), GenomicRanges::pos(snps))
-    snv_alt <- gr$ALT[is_snv]
-    ambig <- as.character(snps$alleles_as_ambig)
-    allowed <- Biostrings::IUPAC_CODE_MAP[ambig]
-    hits <- match(snp_key, query_key)
-    ok <- !is.na(hits)
-    hits <- hits[ok]
-    ids <- as.character(snps$RefSNP_id)[ok]
-    allowed <- allowed[ok]
+    query_alt <- gr$ALT[query$gr_index]
+    allowed <- unname(Biostrings::IUPAC_CODE_MAP[as.character(snps$alleles_as_ambig)])
+    ids <- as.character(snps$RefSNP_id)
+    # Every (variant, SNP) pair at the same position: a multi-allelic site
+    # split into several records has several variants per position.
+    pairs <- merge(
+        data.frame(query = seq_along(query_key), key = query_key, stringsAsFactors = FALSE),
+        data.frame(snp = seq_along(snp_key), key = snp_key, stringsAsFactors = FALSE),
+        by = "key"
+    )
+    if (!nrow(pairs)) return(rsid)
     compatible <- mapply(function(alt, code) grepl(alt, code, fixed = TRUE),
-                         snv_alt[hits], allowed)
-    hits <- hits[compatible]
-    ids <- ids[compatible]
-    if (!length(hits)) return(rsid)
-    collapsed <- tapply(ids, hits, function(values) paste(unique(values), collapse = ";"))
-    snv_positions <- which(is_snv)
-    rsid[snv_positions[as.integer(names(collapsed))]] <- as.character(collapsed)
+                         query_alt[pairs$query], allowed[pairs$snp])
+    pairs <- pairs[!is.na(compatible) & compatible, , drop = FALSE]
+    if (!nrow(pairs)) return(rsid)
+    collapsed <- tapply(ids[pairs$snp], pairs$query,
+                        function(values) paste(unique(values), collapse = ";"))
+    rsid[query$gr_index[as.integer(names(collapsed))]] <- as.character(collapsed)
     rsid
 }
 

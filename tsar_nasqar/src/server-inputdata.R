@@ -56,12 +56,99 @@ observe({
 })
 
 
+# A START RData upload is untrusted. It is loaded into an empty environment,
+# never the running function's (a saved object named `list` or `return` would
+# otherwise replace the function the next line calls). Bindings that would run
+# code when read are refused, and only the objects START saves are taken, each
+# checked to be plain data of the expected kind.
+load_start_rdata <- function(path) {
+    loaded <- new.env(parent = emptyenv())
+    ok <- tryCatch({
+        load(path, envir = loaded)
+        TRUE
+    }, error = function(e) FALSE)
+    if (!ok) {
+        stop("The file could not be read as a START RData file.", call. = FALSE)
+    }
+    if (any(rlang::env_binding_are_lazy(loaded)) ||
+        any(rlang::env_binding_are_active(loaded))) {
+        stop("The RData file contains objects START does not save.", call. = FALSE)
+    }
+
+    plain_table <- function(x) {
+        if (isS4(x)) return(FALSE)
+        if (is.data.frame(x)) return(all(vapply(x, is.atomic, logical(1))))
+        is.matrix(x) && is.atomic(x)
+    }
+    plain_names <- function(x) !isS4(x) && is.atomic(x) && (is.character(x) || is.factor(x))
+    expected <- list(
+        group_names = plain_names, sampledata = plain_table, results = plain_table,
+        data_long = plain_table, geneids = plain_table, expr_data = plain_table,
+        data_results_table = plain_table
+    )
+    out <- list()
+    for (name in names(expected)) {
+        if (!exists(name, envir = loaded, inherits = FALSE)) {
+            stop(sprintf("The RData file has no '%s' object: it was not saved by START.", name),
+                 call. = FALSE)
+        }
+        value <- get(name, envir = loaded, inherits = FALSE)
+        if (!isTRUE(expected[[name]](value))) {
+            stop(sprintf("'%s' in the RData file is not the kind of table START saves.", name),
+                 call. = FALSE)
+        }
+        out[[name]] <- value
+    }
+
+    # Files saved before the DESeq2 panels existed carry no dds.
+    out["dds"] <- list(NULL)
+    if (exists("dds", envir = loaded, inherits = FALSE)) {
+        dds <- get("dds", envir = loaded, inherits = FALSE)
+        if (!methods::is(dds, "DESeqDataSet") ||
+            !tryCatch({
+                methods::validObject(dds)
+                TRUE
+            }, error = function(e) FALSE)) {
+            stop("'dds' in the RData file is not a valid DESeq2 data set.", call. = FALSE)
+        }
+        out$dds <- dds
+    }
+    out
+}
+
+# A hand-off token may only name a CSV that another NASQAR2 app wrote into the
+# shared exchange directory: <uuid>(_startapp)?.csv, nothing else on the server.
+validate_exchange_path <- function(path) {
+    if (!is.character(path) || length(path) != 1L || is.na(path) || !nzchar(path)) {
+        stop("Invalid NASQAR2 exchange path.", call. = FALSE)
+    }
+    root <- file.path(dirname(tempdir(check = TRUE)), "nasqar_exchange")
+    dir.create(root, recursive = TRUE, showWarnings = FALSE, mode = "0700")
+    root <- normalizePath(root, mustWork = TRUE)
+    resolved <- normalizePath(path, mustWork = TRUE)
+    uuid_csv <- paste0(
+        "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-",
+        "[0-9a-fA-F]{4}-[0-9a-fA-F]{12}(_startapp)?[.]csv$"
+    )
+    if (!startsWith(resolved, paste0(root, .Platform$file.sep)) ||
+        !grepl(uuid_csv, basename(resolved))) {
+        stop("Exchange file is outside the NASQAR2 exchange directory.", call. = FALSE)
+    }
+    info <- file.info(resolved)
+    if (is.na(info$isdir) || info$isdir || info$size > 600 * 1024^2) {
+        stop("Exchange file is invalid or too large.", call. = FALSE)
+    }
+    resolved
+}
+
 decryptUrlParam <- function(cipher) {
     keyHex <- readr::read_file("private.txt")
     key <- hex2bin(keyHex)
     cipher <- hex2bin(cipher)
     orig <- simple_decrypt(cipher, key)
-    unserialize(orig)
+    # The token carries a path as plain text; it is checked by
+    # validate_exchange_path() before anything is read.
+    rawToChar(orig)
 }
 
 inputDataReactive <- reactive({
@@ -86,11 +173,18 @@ inputDataReactive <- reactive({
 
 
     if (!is.null(query[["countsdata"]])) {
-        inFile <- decryptUrlParam(query[["countsdata"]])
+        inFile <- tryCatch(
+            validate_exchange_path(decryptUrlParam(query[["countsdata"]])),
+            error = function(e) NULL
+        )
+        shiny::validate(need(
+            !is.null(inFile),
+            "The handed-off counts file is no longer available. Upload the counts file directly instead."
+        ))
         seqdata <- read_csv(inFile)
         print("uploaded seqdata")
         if (ncol(seqdata) == 1) { # if file appears not to work as csv try tsv
-            seqdata <- read.tsv(inFile, header = TRUE, row.names = 1)
+            seqdata <- read_tsv(inFile)
             print("changed to tsv, uploaded seqdata")
         }
 
@@ -113,7 +207,9 @@ inputDataReactive <- reactive({
         return(list("data" = seqdata))
     } else if (input$data_file_type == "previousrdata") {
         if (!is.null(inRFile)) {
-            load(inRFile$datapath, envir = environment())
+            previous <- tryCatch(load_start_rdata(inRFile$datapath), error = function(e) e)
+            shiny::validate(need(!inherits(previous, "error"), conditionMessage(previous)))
+            data_results_table <- previous$data_results_table
 
             data_analyzed <- analyzeDataReactive()
             tmpdat <- data_analyzed$results
@@ -163,6 +259,43 @@ output$fileUploaded <- reactive({
 outputOptions(output, "fileUploaded", suspendWhenHidden = FALSE)
 
 # after the data is uploaded or example data is selected, analyze the data
+deseq_unavailable <- "DESeq2 results are not available for this data (DESeq2 needs raw integer counts, at least two groups and replicates). The limma results are not affected."
+
+# DESeq2 on the cleaned count matrix: rows in the order of `unique_ids`, missing values
+# already 0, one column per sample of `sampledata`. Where the data does not
+# allow DESeq2 (log or normalised values, one group, no replicates) the reason
+# is shown and NULL is returned, so the rest of the analysis is still delivered.
+run_deseq_step <- function(countdata, sampledata, unique_ids) {
+    sample_ids <- as.character(sampledata$sampleid)
+    counts <- as.matrix(countdata[, sample_ids, drop = FALSE])
+    rownames(counts) <- as.character(unique_ids)
+    reason <- if (!is.numeric(counts)) {
+        "the expression columns are not numeric"
+    } else if (any(counts < 0) || any(counts %% 1 != 0)) {
+        "it needs raw integer counts, and the expression values are not (they look normalised or log-transformed)"
+    } else if (length(unique(sampledata$group)) < 2) {
+        "there is only one group"
+    }
+    dds <- NULL
+    if (is.null(reason)) {
+        storage.mode(counts) <- "integer"
+        samples <- data.frame(row.names = sample_ids, condition = factor(sampledata$group))
+        dds <- tryCatch(
+            DESeq(DESeqDataSetFromMatrix(counts, colData = samples, design = ~condition)),
+            error = function(e) {
+                reason <<- trimws(gsub("[[:space:]]+", " ", conditionMessage(e)))
+                NULL
+            }
+        )
+    }
+    if (is.null(dds)) {
+        showNotification(paste0("DESeq2 was not run: ", sub("[.]$", "", reason), ". The other results are not affected."),
+            type = "warning", duration = 20
+        )
+    }
+    dds
+}
+
 analyzeDataReactive <-
     eventReactive(input$upload_data,
         ignoreNULL = FALSE,
@@ -187,14 +320,9 @@ analyzeDataReactive <-
 
                 if (input$data_file_type == "previousrdata") {
                     inRfile <- input$rdatafile
-                    load(inRfile$datapath, envir = environment())
-                    # browser()
-                    return(list(
-                        "group_names" = group_names, "sampledata" = sampledata,
-                        "results" = results, "data_long" = data_long,
-                        "geneids" = geneids, "expr_data" = expr_data,
-                        "data_results_table" = data_results_table, "dds" = dds
-                    ))
+                    previous <- tryCatch(load_start_rdata(inRfile$datapath), error = function(e) e)
+                    shiny::validate(need(!inherits(previous, "error"), conditionMessage(previous)))
+                    return(previous)
                 }
 
                 alldata <- inputDataReactive()$data
@@ -255,7 +383,10 @@ analyzeDataReactive <-
 
                 # split expression names into groups
                 sampleid <- colnames(alldata[, tmpexprcols])
-                tmpnames <- do.call(rbind, strsplit(sampleid, "_", fixed = TRUE))
+                validate(need(all(lengths(strsplit(sampleid, "_", fixed = TRUE)) >= 2),
+                    message = "Every expression column must be named group_replicate (for example control_1, control_2, treated_1): the text before the first underscore is the group."
+                ))
+                tmpnames <- do.call(rbind, lapply(strsplit(sampleid, "_", fixed = TRUE), function(parts) parts[1:2]))
                 group_names <- unique(tmpnames[, 1])
                 group <- tmpnames[, 1]
                 rep_id <- tmpnames[, 2]
@@ -304,7 +435,7 @@ analyzeDataReactive <-
 
                     tmpfc <- alldata[tmpkeep, tmpfccols, drop = F]
                     if (input$isfclogged == "No (Log my data please)") {
-                        log2(tmpfc)
+                        tmpfc <- log2(tmpfc)
                     }
 
                     fcdata <- cbind("unique_id" = geneids$unique_id, tmpfc)
@@ -328,15 +459,8 @@ analyzeDataReactive <-
 
                     ### DESeq2
 
-                    samples <- data.frame(row.names = sampledata$sampleid, condition = sampledata$group)
-                    dataCounts <- data.frame(inputDataReactive()$data, row.names = 1)
-                    dataCounts <- data.frame(sapply(dataCounts, as.integer))
-                    dataCounts <- dataCounts[, which(names(dataCounts) %in% sampledata$sampleid)]
-                    row.names(dataCounts) <- geneids$unique_id
-
                     setProgress(value = 0.7)
-                    dds <- DESeqDataSetFromMatrix(dataCounts, colData = samples, design = ~condition)
-                    dds <- DESeq(dds)
+                    dds <- run_deseq_step(countdata, sampledata, geneids$unique_id)
                     # res <- results(dds)
 
                     setProgress(value = 1)
@@ -499,16 +623,8 @@ analyzeDataReactive <-
                     setProgress(value = 0.6, detail = "Performing DESeq2 ...")
                     ### DESeq2
 
-                    samples <- data.frame(row.names = sampledata$sampleid, condition = sampledata$group)
-                    dataCounts <- data.frame(inputDataReactive()$data, row.names = 1)
-                    dataCounts <- data.frame(sapply(dataCounts, as.integer))
-                    dataCounts <- dataCounts[, which(names(dataCounts) %in% sampledata$sampleid)]
-                    row.names(dataCounts) <- geneids$unique_id
-
-                    dds <- DESeqDataSetFromMatrix(dataCounts, colData = samples, design = ~condition)
                     setProgress(value = 0.7)
-
-                    dds <- DESeq(dds)
+                    dds <- run_deseq_step(countdata, sampledata, geneids$unique_id)
                     setProgress(value = 1)
                     # res <- results(dds)
                     # browser()
@@ -564,35 +680,36 @@ output$analysisoutput <- DT::renderDataTable({
 output$analysisoutput_deseq <- DT::renderDataTable({
     print("output$analysisoutput_deseq")
 
-    res <- getDeseqResults()
-    res <- data.frame(res)
-    res[, sapply(res, is.numeric)] <- signif(res[, sapply(res, is.numeric)], 3)
-
     data_analyzed <- analyzeDataReactive()
     tmpdat <- data_analyzed$results
 
+    # The choices are refreshed before the results are read: a test left
+    # selected from a previous dataset would otherwise fail here every time
+    # and the list would never be updated.
     tmptests <- unique(as.character(tmpdat$test))
-    # tmptests = unique(as.character(res$test))
     tmptests_ma <- c("All", tmptests)
-    # browser()
-    updateSelectizeInput(session, "analysisres_test_deseq",
-        choices = tmptests_ma, selected = ifelse(input$analysisres_test_deseq == "", tmptests_ma[1], input$analysisres_test_deseq)
-    )
+    selected_test <- if (isTRUE(input$analysisres_test_deseq %in% tmptests_ma)) input$analysisres_test_deseq else tmptests_ma[1]
+    updateSelectizeInput(session, "analysisres_test_deseq", choices = tmptests_ma, selected = selected_test)
+
+    res <- getDeseqResults()
+    res <- data.frame(res)
+    res[, sapply(res, is.numeric)] <- signif(res[, sapply(res, is.numeric)], 3)
 
     DT::datatable(res)
 })
 
 getDeseqResults <- function() {
     getresults <- analyzeDataReactive()
+    validate(need(!is.null(getresults$dds), deseq_unavailable))
 
-    if (input$analysisres_test_deseq == "All" || input$analysisres_test_deseq == "") {
+    groups <- unlist(strsplit(input$analysisres_test_deseq, "/"))
+    if (input$analysisres_test_deseq == "All" || input$analysisres_test_deseq == "" ||
+        !all(groups %in% levels(getresults$dds$condition))) {
         res <- results(getresults$dds)
     } else {
-        groups <- unlist(strsplit(input$analysisres_test_deseq, "/"))
         contrast <- c("condition", groups[1], groups[2])
         res <- results(getresults$dds, contrast = contrast)
     }
-    browser()
     return(res)
 }
 
@@ -612,7 +729,6 @@ output$downloadResults_CSV_deseq <- downloadHandler(
         # browser()
         res <- getDeseqResults()
         res <- data.frame(res)
-        browser()
         write.csv(res, file, row.names = TRUE)
     }
 )
@@ -623,6 +739,7 @@ output$downloadResults_CSV_deseqAll <- downloadHandler(
     },
     content = function(file) {
         getresults <- analyzeDataReactive()
+        validate(need(!is.null(getresults$dds), deseq_unavailable))
         groups <- resultsNames(getresults$dds)
         groups <- gsub("condition_", "", groups)
         groups <- groups[groups != "Intercept"]
@@ -642,7 +759,6 @@ output$downloadResults_CSV_deseqAll <- downloadHandler(
             allResultsDf <- cbind(allResultsDf, res)
         }
 
-        browser()
         write.csv(allResultsDf, file, row.names = TRUE)
     }
 )

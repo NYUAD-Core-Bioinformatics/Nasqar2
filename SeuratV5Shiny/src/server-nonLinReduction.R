@@ -1,6 +1,6 @@
 
 observe({
-  tsneReactive()
+  run_step(tsneReactive(), "nonLinReductTab", "tSNE")
 })
 
 tsneReactive <-
@@ -14,12 +14,13 @@ tsneReactive <-
         
         shiny::setProgress(value = 0.4, detail = "Running TSNE Reduction ...")
         
-        pbmc <- RunTSNE(object = pbmc, dims.use = as.numeric(c(input$tsnePCDim)), 
+        # `dims`, not `dims.use`: Seurat ignores the old name and falls back to 1:5
+        pbmc <- RunTSNE(object = pbmc, dims = as.numeric(c(input$tsnePCDim)), 
                         perplexity = input$tsnePerplexity, 
                         reduction = input$reducType,
                         num_threads = 3)
         
-        myValues$scriptCommands$runTsne = paste0("pbmc <- RunTSNE(object = pbmc, dims.use = as.numeric(",vectorToStr(input$tsnePCDim),"), perplexity = ",input$tsnePerplexity,", reduction = '",input$reducType,"')")
+        myValues$scriptCommands$runTsne = paste0("pbmc <- RunTSNE(object = pbmc, dims = as.numeric(",vectorToStr(input$tsnePCDim),"), perplexity = ",input$tsnePerplexity,", reduction = '",input$reducType,"')")
         
         updateSelectizeInput(session,'clusterNumCells', choices=levels(pbmc), selected=NULL)
         
@@ -40,7 +41,7 @@ tsneReactive <-
   )
 
 observe({
-  umapReactive()
+  run_step(umapReactive(), "nonLinReductTab", "UMAP")
 })
 
 umapReactive <-
@@ -143,7 +144,7 @@ outputOptions(output, 'clustercellsavailable', suspendWhenHidden=FALSE)
 
 
 observe({
-  cellsInClusterReactive()
+  run_step(cellsInClusterReactive(), "nonLinReductTab", "Listing the cells of the cluster")
 })
 
 

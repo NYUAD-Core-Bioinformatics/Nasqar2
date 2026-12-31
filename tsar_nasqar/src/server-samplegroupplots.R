@@ -70,6 +70,7 @@ observe({
         data_analyzed <- analyzeDataReactive()
         sampledata <- data_analyzed$sampledata
         dds <- data_analyzed$dds
+        validate(need(!is.null(dds), deseq_unavailable))
 
         tmpgroups <- input$sampleres_groups
         tmpsamples <- input$sampleres_samples

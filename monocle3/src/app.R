@@ -291,8 +291,10 @@ server <- shinyServer(function(input, output, session) {
   shinyjs::disable("download")
   
   observeEvent(input$upload,{
-    data <- load_Rdata()
-    configure_seurat_input(data)
+    nasqar_guard({
+      data <- load_Rdata()
+      configure_seurat_input(data)
+    }, "Loading the Seurat object")
   })
 
   observeEvent(input$load_private, {
@@ -303,10 +305,16 @@ server <- shinyServer(function(input, output, session) {
         validate(need(FALSE, e$message))
       }
     )
-    configure_seurat_input(read_seurat_file(path))
+    nasqar_guard(configure_seurat_input(read_seurat_file(path)), "Loading the Seurat object")
     showNotification("Seurat object loaded directly from the private space.", type = "message")
     # Project state is recorded only once the load has succeeded (shared convention).
-    if (private_space) {
+    # Reopening a project that already holds Monocle 3 results loads its input
+    # the same way: its saved stage must not fall back to "loaded", or the
+    # results would no longer be offered the next time it is opened.
+    pending <- isolate(restore_pending())
+    reopening_results <- !is.null(pending) && identical(pending$stage, "monocle") &&
+      file.exists(pending$run_file %||% "")
+    if (private_space && !reopening_results) {
       dir <- project_directory(current_project_name())
       nasqar_project_state_write(
         dir, project_app, nasqar_project_name(dir), "loaded",
@@ -320,7 +328,18 @@ server <- shinyServer(function(input, output, session) {
   observeEvent(TRUE, {
     query <- parseQueryString(session$clientData$url_search)
     if (!is.null(query[["exchange"]])) {
-      configure_seurat_input(read_exchange_object(query[["exchange"]]))
+      # A transfer link works once and for an hour: say so when it no longer
+      # does, where the silent validation used to leave an empty page.
+      transferred <- tryCatch(read_exchange_object(query[["exchange"]]), error = function(e) e)
+      if (inherits(transferred, "error")) {
+        showNotification(
+          paste(conditionMessage(transferred),
+                "A transfer link opens once; send the object again from SeuratV5Shiny, or upload it here."),
+          type = "error", duration = NULL
+        )
+        return()
+      }
+      nasqar_guard(configure_seurat_input(transferred), "Loading the transferred Seurat object")
       showNotification(
         "Seurat object transferred from SeuratV5Shiny.",
         type = "message"
@@ -346,12 +365,30 @@ server <- shinyServer(function(input, output, session) {
     data <- seurat_data()
     req(data)
 
-    #Set assay
-    DefaultAssay(data) <- input$assay
+    # Problems that can be told before the long computation starts
+    gene <- trimws(input$gene %||% "")
+    problem <- if (!nzchar(gene)) {
+      "Enter the progenitor gene: a gene that marks the cells where the trajectory starts."
+    } else if (!isTRUE(input$assay %in% Assays(data))) {
+      "Select an assay of the Seurat object."
+    } else if (!"umap" %in% Reductions(data)) {
+      "The Seurat object has no UMAP (a reduction named 'umap'); run UMAP in SeuratV5Shiny first."
+    } else {
+      DefaultAssay(data) <- input$assay
+      found <- tryCatch(ncol(FetchData(data, gene)) == 1L, error = function(e) FALSE, warning = function(w) FALSE)
+      if (!isTRUE(found)) sprintf("The progenitor gene '%s' is not in the %s assay (gene names are case-sensitive).", gene, input$assay)
+    }
+    if (!is.null(problem)) {
+      showNotification(problem, type = "error", duration = 15)
+      return()
+    }
 
+    # An error in the run or in saving its results is reported; left
+    # unhandled it would end the session.
+    nasqar_guard(what = "The Monocle 3 run", {
     #Create progress bar
     withProgress(message = 'Running Monocle3...please wait', {
-    out <- mon.run(data=data, gene=input$gene, id=input$ident, cores=monocle_workers)
+    out <- mon.run(data=data, gene=gene, id=input$ident, cores=monocle_workers)
     })
 
     output_dir <- project_directory(current_project_name())
@@ -359,24 +396,26 @@ server <- shinyServer(function(input, output, session) {
     saveRDS(out$cds, file.path(output_dir, "monocle3-cell-data-set.rds"))
     write.csv(out$t1, file.path(output_dir, "monocle3-pseudotime-results.csv"), row.names = FALSE)
     pdf(file.path(output_dir, "monocle3-plots.pdf"), width = 10, height = 8)
-    print(out$dim)
-    print(out$p1)
-    print(out$p2)
-    print(out$p3)
-    print(out$p4)
-    print(out$p5)
-    dev.off()
+    tryCatch({
+      print(out$dim)
+      print(out$p1)
+      print(out$p2)
+      print(out$p3)
+      print(out$p4)
+      print(out$p5)
+    }, finally = dev.off())
     # the whole result set, so a restored project renders without rerunning
     saveRDS(out, file.path(output_dir, "monocle3-run.rds"))
     show_monocle_results(out, output_dir)
     if (private_space) {
       nasqar_project_state_write(
         output_dir, project_app, nasqar_project_name(output_dir), "monocle",
-        assay = input$assay, ident = input$ident, gene = input$gene,
+        assay = input$assay, ident = input$ident, gene = gene,
         run_file = file.path(output_dir, "monocle3-run.rds")
       )
       project_refresh(nasqar_project_name(output_dir))
     }
+    })
   })
 
   savePlot <- function(){

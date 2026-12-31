@@ -12,7 +12,9 @@ server <- function(input, output, session) {
     current_project_name <- function() {
         name <- project_name_override()
         if (is.null(name)) name <- input$nasqar_project_name
-        if (private_space && !is.null(name) && nzchar(trimws(name))) trimws(name) else paste0("session-", session$token)
+        if (!(private_space && !is.null(name) && nzchar(trimws(name)))) return(paste0("session-", session$token))
+        # checked on every write: another session may have taken the name since
+        nasqar_project_session_name(project_app, trimws(name), session, fallback = "gsea-project")
     }
     restored_input <- reactiveVal(NULL)
     restored_file_type <- reactiveVal(NULL)

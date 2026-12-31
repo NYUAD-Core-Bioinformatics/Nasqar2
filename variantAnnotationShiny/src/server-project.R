@@ -66,6 +66,10 @@ restore_project <- function(state, dir) {
     my_values$filtered_records <- state$filtered_records
     my_values$filtered_sample_counts <- state$filtered_sample_counts
     my_values$filter_spec <- spec
+    my_values$filter_scope <- list(
+        chromosomes = state$chromosomes, regions = state$regions,
+        gene_list = state$gene_list, gene_flank = state$gene_flank
+    )
     my_values$filter_notes <- state$filter_notes
     my_values$filter_stats <- state$filter_stats
     filter_ready(TRUE)

@@ -1,6 +1,6 @@
 
 observe({
-  clusterCellsReactive()
+  run_step(clusterCellsReactive(), "clusterCells", "Clustering the cells")
 })
 
 clusterCellsReactive <-

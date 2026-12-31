@@ -3,7 +3,9 @@
 encryptUrlParam <- function(paramStr) {
   public_key_hex <- "42b3781d6907cd426b9c05cac7155cce15bb9385a602716f619529485dab6c28"
   public_key <- sodium::hex2bin(public_key_hex)
-  message <- serialize(paramStr, NULL)
+  # Plain text, never a serialized R object: the receiving app must not
+  # unserialize bytes that arrive in a URL.
+  message <- charToRaw(enc2utf8(paramStr))
   sodium::bin2hex(sodium::simple_encrypt(message, public_key))
 }
 

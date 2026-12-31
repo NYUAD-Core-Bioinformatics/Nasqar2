@@ -31,7 +31,9 @@ decryptUrlParam <- function(cipher) {
 
     orig <- simple_decrypt(cipher, key)
 
-    unserialize(orig)
+    # The token carries a path as plain text; it is checked by
+    # validate_exchange_path() before anything is read.
+    rawToChar(orig)
 }
 
 

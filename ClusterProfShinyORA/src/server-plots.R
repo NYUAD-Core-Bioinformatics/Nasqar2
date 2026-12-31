@@ -365,7 +365,7 @@ keggEnrichForPlots <- reactive({
     ke@result <- kegg_enrich@result[idx, , drop = FALSE]
 
     if (user_selected) {
-        # p-value is already enforced by enrichKEGG on @result (all table rows passed it).
+        # @result holds only terms that passed the p/q-value cutoffs (enriched_only()).
         # Only bypass q-value so plot functions don't silently drop user-selected pathways.
         ke@qvalueCutoff <- 1
     }
@@ -654,9 +654,16 @@ pathviewReactive <- eventReactive(input$generatePathview, {
         isolate({
             req(myValues$kegg_gene_list)
 
+            # pathview() writes <pathway>.pathview.png/.pdf into the working
+            # directory (kegg.dir is only where the KEGG files are downloaded),
+            # so it runs inside a folder of this session and the working
+            # directory is put back whatever happens.
+            app_dir <- getwd()
             tryCatch({
-                pathview_dir <- file.path(tempdir(check = TRUE), "pathview")
+                pathview_dir <- file.path(tempdir(check = TRUE), "pathview", session$token)
                 dir.create(pathview_dir, recursive = TRUE, showWarnings = FALSE)
+                pathview_dir <- normalizePath(pathview_dir, mustWork = TRUE)
+                setwd(pathview_dir)
 
                 setProgress(0.3, detail = paste0("Downloading pathway map — ", input$pathwayIds, " \u2026"))
                 dme <- nasqar_with_timeout(pathview(
@@ -669,7 +676,9 @@ pathviewReactive <- eventReactive(input$generatePathview, {
                 # Copy to a unique name so the UI preview refreshes each run
                 native_img <- file.path(pathview_dir, paste0(input$pathwayIds, ".pathview.png"))
                 unique_img <- file.path(pathview_dir, paste0("testimage_", input$pathwayIds, ".png"))
-                file.copy(native_img, unique_img, overwrite = TRUE)
+                if (!file.exists(native_img) || !file.copy(native_img, unique_img, overwrite = TRUE)) {
+                    stop("Pathview did not produce an image for ", input$pathwayIds, ".")
+                }
 
                 setProgress(0.7, detail = paste0("Generating PDF \u2014 ", input$pathwayIds, " \u2026"))
                 dmePdf <- nasqar_with_timeout(pathview(
@@ -713,7 +722,7 @@ pathviewReactive <- eventReactive(input$generatePathview, {
                     )
                 }
                 NULL
-            })
+            }, finally = setwd(app_dir))
         })
     })
 })

@@ -16,7 +16,9 @@ if (!private_space) {
 }
 current_project_name <- function() {
     name <- input$nasqar_project_name
-    if (private_space && !is.null(name) && nzchar(trimws(name))) trimws(name) else paste0("session-", session$token)
+    if (!(private_space && !is.null(name) && nzchar(trimws(name)))) return(paste0("session-", session$token))
+    # checked on every write: another session may have taken the name since
+    nasqar_project_session_name(project_app, trimws(name), session, fallback = "atac-project")
 }
 atac_cache_root <- function() {
     root <- file.path(nasqar_project_dir(project_app, current_project_name(), fallback = "atac-project"), "cache")

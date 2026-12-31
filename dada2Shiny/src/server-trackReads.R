@@ -28,7 +28,8 @@ output$trackTable <- DT::renderDataTable(
       print(unique_sequences_list)
 
       # Create individual FASTA files for each sample in the category
-      for (i in sample.names) {
+      # a sample left without reads after filtering has no sequences
+      for (i in intersect(sample.names, names(unique_sequences_list))) {
         fasta_filename <- file.path(temp_dir, paste0(file_prefix, "_", i, ".fasta"))
         # print(unique_sequences_list[i])
         createFasta(unique_sequences_list[[i]], fasta_filename, i)

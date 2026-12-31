@@ -8,6 +8,10 @@ export app_port="$(find_port "${host}")"
 export port="${app_port}"
 export password="$(create_passwd 32)"
 
+# NASQAR2 answers only a browser that presents this password as its access
+# token; view.html.erb sends it. The job script hands it to the container.
+export NASQAR_HOST_AUTH_TOKEN="${password}"
+
 # The image uses this only for the OOD session. Root deployments leave it empty.
 export NASQAR_CONTAINER_BASE_PATH="/rnode/${host}/${port}"
 

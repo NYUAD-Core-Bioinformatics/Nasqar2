@@ -9,7 +9,7 @@ fi
 
 if command -v curl >/dev/null 2>&1; then
     if ! curl --fail --silent --show-error --max-time 15 \
-        "http://127.0.0.1:${app_port}/" >/dev/null
+        "http://127.0.0.1:${app_port}/nasqar2-health" >/dev/null
     then
         echo "$(date): NASQAR2 port opened, but its HTTP check failed." >&2
         pkill -P "${SCRIPT_PID}" 2>/dev/null || true

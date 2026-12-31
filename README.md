@@ -82,7 +82,9 @@ ssh USER@LOGIN_HOST \
 ```
 
 The job writes `connection.txt` in its runtime directory. Use the SSH tunnel
-shown in that file, then open the reported `http://localhost:<port>` address.
+shown in that file, then open the address it gives, which carries the job's
+access token (`http://localhost:<port>/nasqar2-login?token=...`); the portal
+refuses a browser that has not opened it.
 See
 [`hpc/README.md`](hpc/README.md) for the complete configuration and Jubail
 example.

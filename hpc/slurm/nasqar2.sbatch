@@ -51,8 +51,15 @@ if [[ ! -f "$sif" ]]; then
     exit 1
 fi
 
-mkdir -p "$runtime_dir" "$r_library" "$projects_root"
-chmod 700 "$r_library" "$projects_root"
+mkdir -p "$runtime_dir"
+# Only directories created here are made private: an R library shared between
+# users (NASQAR_HOST_R_LIBRARY) keeps the permissions its owner gave it.
+for private_dir in "$r_library" "$projects_root"; do
+    if [[ ! -d "$private_dir" ]]; then
+        mkdir -p "$private_dir"
+        chmod 700 "$private_dir"
+    fi
+done
 
 # Input files the applications may read in place (mounted read-only): the
 # directory containing NASQAR_HOST_HOME. A home directory is never mounted as a
@@ -82,8 +89,20 @@ args=(
 # applications, for example NASQAR_CONTAINER_BASE_PATH (Open OnDemand) or
 # NASQAR_CONTAINER_VARIANT_ANNOTATION_CHUNK.
 for name in "${!NASQAR_CONTAINER_@}"; do
+    if [[ "$name" == NASQAR_CONTAINER_AUTH_TOKEN ]]; then
+        continue
+    fi
     args+=(--env "$name=${!name}")
 done
+# The portal's access token, when the caller supplies one (Open OnDemand passes
+# its session password); the launcher generates one otherwise. It enters the
+# container through the environment and not the command line, which every
+# user of the node can read.
+auth_token="${NASQAR_HOST_AUTH_TOKEN:-${NASQAR_CONTAINER_AUTH_TOKEN:-}}"
+if [[ -n "$auth_token" ]]; then
+    export SINGULARITYENV_NASQAR_CONTAINER_AUTH_TOKEN="$auth_token"
+    export APPTAINERENV_NASQAR_CONTAINER_AUTH_TOKEN="$auth_token"
+fi
 # Each folder is mounted as "path on the cluster : path inside the container".
 # What NASQAR2 writes sits at a fixed path under /runtime, so the launcher and
 # saved projects do not depend on the site; the data root keeps its cluster

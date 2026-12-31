@@ -85,10 +85,19 @@ metadata <- read.csv(METADATA_FILE, row.names = 1, check.names = FALSE)
 cat("  - Loaded metadata for", nrow(metadata), "samples\n")
 cat("  - Metadata columns:", paste(colnames(metadata), collapse = ", "), "\n")
 
-# Verify sample names match
-if (!all(colnames(counts_data) == rownames(metadata))) {
-  stop("ERROR: Sample names in count matrix and metadata do not match!")
+# The metadata lists the samples that were analysed. Samples of the count
+# file that it does not list were excluded in the app: they are dropped here
+# too, and the remaining columns are put in the order of the metadata.
+missing_samples <- setdiff(rownames(metadata), colnames(counts_data))
+if (length(missing_samples) > 0) {
+  stop("ERROR: Sample(s) of the metadata not found in the count matrix: ",
+       paste(missing_samples, collapse = ", "))
 }
+excluded_samples <- setdiff(colnames(counts_data), rownames(metadata))
+if (length(excluded_samples) > 0) {
+  cat("  - Not in the metadata, left out of the analysis:", paste(excluded_samples, collapse = ", "), "\n")
+}
+counts_data <- counts_data[, rownames(metadata), drop = FALSE]
 cat("  ✓ Sample names match between count matrix and metadata\n\n")
 
 # Display data structure

@@ -146,7 +146,7 @@ stopifnot(grepl("^[0-9a-f]+$", token))
 ora_key <- file.path("..", "..", "ClusterProfShinyORA", "src", "private.txt")
 if (file.exists(ora_key)) {
     key <- sodium::hex2bin(readLines(ora_key, warn = FALSE)[1])
-    decrypted <- unserialize(sodium::simple_decrypt(sodium::hex2bin(token), key))
+    decrypted <- rawToChar(sodium::simple_decrypt(sodium::hex2bin(token), key))
     stopifnot(identical(decrypted, path))
 }
 

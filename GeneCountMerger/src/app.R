@@ -576,7 +576,9 @@ server <- function(input, output, session) {
     }
     current_project_name <- function() {
         name <- input$nasqar_project_name
-        if (private_space && !is.null(name) && nzchar(trimws(name))) trimws(name) else paste0("session-", session$token)
+        if (!(private_space && !is.null(name) && nzchar(trimws(name)))) return(paste0("session-", session$token))
+        # checked on every write: another session may have taken the name since
+        nasqar_project_session_name(project_app, trimws(name), session, fallback = "counts-project")
     }
     restored_merged <- reactiveVal(NULL)
     skip_next_save <- FALSE
@@ -953,7 +955,9 @@ server <- function(input, output, session) {
         pubkeyHex <- read_file("public.txt")
         pubkey <- hex2bin(pubkeyHex)
 
-        msg <- serialize(paramStr, NULL)
+        # Plain text, never a serialized R object: the receiving app must not
+        # unserialize bytes that arrive in a URL.
+        msg <- charToRaw(enc2utf8(paramStr))
         ciphertext <- simple_encrypt(msg, pubkey)
 
         bin2hex(ciphertext)
@@ -1135,7 +1139,23 @@ server <- function(input, output, session) {
                 if (input$addGeneNames) {
                     geneNames <- getNamesFromEnsembl(total[, 1], progress)
 
-                    if (length(geneNames) != nrow(total)) {
+                    # IDs absent from the mapping come back as NA. With none
+                    # found the genome is wrong; a few missing keep their ID
+                    # instead of turning into "NA.", "NA..1", ...
+                    unmatched <- is.na(geneNames) | !nzchar(geneNames)
+                    if (length(geneNames) == nrow(total) && any(unmatched) && !all(unmatched)) {
+                        geneNames[unmatched] <- as.character(total[unmatched, 1])
+                        showNotification(
+                            id = "unmatchedGeneNames",
+                            sprintf(
+                                "%s of %s gene IDs have no name in the selected genome and keep their ID.",
+                                format(sum(unmatched), big.mark = ","), format(nrow(total), big.mark = ",")
+                            ),
+                            type = "warning", duration = 20
+                        )
+                    }
+
+                    if (length(geneNames) != nrow(total) || all(unmatched)) {
                         myValues$status <- paste("Error converting gene names", "", "\nMake sure to select the correct genome/version")
                         showNotification(id = "errorNotify", myValues$status, type = "error", duration = 20)
                         updateTabsetPanel(session, "tabs", selected = "Output")

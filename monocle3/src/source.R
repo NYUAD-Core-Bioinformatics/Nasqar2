@@ -127,22 +127,34 @@ mon.run <- function(data, gene, id, cores = 1L) {
     row.names = NULL
   )
 
+  heatmap_note <- function(label) {
+    ggplot() + annotate("text", x = 0, y = 0, label = label) + theme_void()
+  }
   if (requireNamespace("genesorteR", quietly = TRUE)) {
+    # The heatmap is an extra on top of the trajectory: a failure in it is
+    # shown in its place and the pseudotime results are still returned.
+    heatmap <- tryCatch({
     cds <- estimate_size_factors(cds)
     cds_dif_test <- graph_test(
       cds,
       neighbor_graph = "principal_graph",
       cores = cores
     )
-    t1 <- cds_dif_test
+    # graph_test() keeps the gene only in the row names, which the CSV
+    # exports drop: carry it as a column.
+    t1 <- data.frame(gene = rownames(cds_dif_test), cds_dif_test,
+                     row.names = NULL, check.names = FALSE)
     cds_dif_test <- cds_dif_test[cds_dif_test$q_value < 0.05, ]
     gene.list <- cds_dif_test %>%
       arrange(desc(morans_test_statistic), desc(-q_value)) %>%
       rownames()
     top.genes <- head(gene.list, 40)
+    # the assay chosen in the app (an SCTransform object has no normalised
+    # data in its RNA assay)
+    heatmap_assay <- DefaultAssay(data)
     summ <- AggregateExpression(
       data,
-      assays = "RNA",
+      assays = heatmap_assay,
       features = top.genes
     ) %>%
       as.data.frame()
@@ -151,14 +163,19 @@ mon.run <- function(data, gene, id, cores = 1L) {
 
     data$monocle3_pseudotime[is.infinite(data$monocle3_pseudotime)] <- 0
     kk <- Mclust(-data$monocle3_pseudotime, 5, modelNames = "E")
-    expression_matrix <- LayerData(data, assay = "RNA", layer = "data")
+    expression_matrix <- LayerData(data, assay = heatmap_assay, layer = "data")
+    if (!nrow(expression_matrix) || !length(top.genes)) {
+      stop(if (!length(top.genes)) "no gene changes significantly along the trajectory"
+           else paste0("the ", heatmap_assay, " assay has no normalised data"))
+    }
     p5 <- genesorteR::plotMarkerHeat(
       expression_matrix[
         ,
         order(data$monocle3_pseudotime, decreasing = FALSE)
       ],
+      # same order as the columns above, so each cell keeps its own class
       kk$classification[
-        order(data$monocle3_pseudotime, decreasing = TRUE)
+        order(data$monocle3_pseudotime, decreasing = FALSE)
       ],
       top.genes,
       averageCells = 10,
@@ -168,15 +185,14 @@ mon.run <- function(data, gene, id, cores = 1L) {
       outs = TRUE,
       plotheat = TRUE
     )
+    list(t1 = t1, p5 = p5)
+    }, error = function(e) {
+      list(t1 = t1, p5 = heatmap_note(paste("The heatmap could not be drawn:", conditionMessage(e))))
+    })
+    t1 <- heatmap$t1
+    p5 <- heatmap$p5
   } else {
-    p5 <- ggplot() +
-      annotate(
-        "text",
-        x = 0,
-        y = 0,
-        label = "Optional genesorteR heatmap is unavailable"
-      ) +
-      theme_void()
+    p5 <- heatmap_note("Optional genesorteR heatmap is unavailable")
   }
 
   # Create output list

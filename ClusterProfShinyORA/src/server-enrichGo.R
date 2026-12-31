@@ -72,8 +72,12 @@ prepare_gene_lists <- function() {
             # Exctract significant results
             # ALLOW USERS TO EDIT 0.05 AS A PARAMETER
             # sig_genes_df = subset(df, padj < input$padjCutoff)
-            sig_genes_df <- df[df[, input$padjColumn] < input$padjCutoff, ]
-            sig_genes_df <- na.omit(sig_genes_df)
+            # Only the columns used decide: na.omit() on the whole table dropped
+            # significant genes with an NA anywhere else (a missing symbol).
+            sig_rows <- !is.na(df[[input$padjColumn]]) &
+                df[[input$padjColumn]] < input$padjCutoff &
+                !is.na(df[[input$geneColumn]])
+            sig_genes_df <- df[sig_rows, , drop = FALSE]
 
             # From significant results, we want to filter on log2fold change
             genes <- sig_genes_df[[input$log2fcColumn]]
@@ -135,8 +139,9 @@ prepare_gene_lists <- function() {
             # Exctract significant results from df2
             # ALLOW USERS TO EDIT 0.05 AS A PARAMETER
             # kegg_sig_genes_df = subset(df2, padj < input$padjCutoff)
-            kegg_sig_genes_df <- df2[df2[, input$padjColumn] < input$padjCutoff, ]
-            kegg_sig_genes_df <- na.omit(kegg_sig_genes_df)
+            kegg_sig_rows <- !is.na(df2[[input$padjColumn]]) &
+                df2[[input$padjColumn]] < input$padjCutoff
+            kegg_sig_genes_df <- df2[kegg_sig_rows, , drop = FALSE]
 
             # From significant results, we want to filter on log2fold change
             kegg_genes <- kegg_sig_genes_df[[input$log2fcColumn]]
@@ -169,6 +174,16 @@ prepare_gene_lists <- function() {
     )
 }
 
+# enrichGO() and enrichKEGG() keep every tested term in @result; the p-value
+# and q-value cutoffs are applied only by as.data.frame(). The result tables,
+# CSV exports, term counts and row selections all read @result, so it is
+# reduced to the enriched terms once, here.
+enriched_only <- function(enrichment) {
+    if (is.null(enrichment)) return(NULL)
+    enrichment@result <- as.data.frame(enrichment)
+    enrichment
+}
+
 compute_enrichment <- function(prepared) {
     withProgress(message = "Processing , please wait", {
         isolate({
@@ -192,14 +207,15 @@ compute_enrichment <- function(prepared) {
                 pAdjustMethod = input$pAdjustMethod
             )
 
-            if (isTRUE(input$simplifyGo) && nrow(go_enrich) > 0) {
+            if (isTRUE(input$simplifyGo) && !is.null(go_enrich) && nrow(go_enrich) > 0) {
                 go_enrich <- tryCatch(
                     simplify(go_enrich, cutoff = input$simplifyCutoff),
                     error = function(e) go_enrich
                 )
             }
+            go_enrich <- enriched_only(go_enrich)
 
-            if (nrow(go_enrich) < 1) {
+            if (is.null(go_enrich) || nrow(go_enrich@result) < 1) {
                 showNotification(id = "warnNotify", "No gene can be mapped ...", type = "warning", duration = NULL)
                 showNotification(id = "warnNotify2", "Tune the parameters and try again.", type = "warning", duration = NULL)
                 return(NULL)
@@ -232,6 +248,7 @@ compute_enrichment <- function(prepared) {
                     }
                 )
 
+                kegg_enrich <- enriched_only(kegg_enrich)
                 if (is.null(kegg_enrich) || nrow(kegg_enrich@result) == 0) {
                     kegg_enrich <- NULL
                     showNotification(
@@ -324,6 +341,12 @@ enrichGoReactive <- eventReactive(input$initGo, {
             saveRDS(result, cache_file)
         }
     } else {
+        # A cache written before the cutoffs were applied to @result.
+        result$go_enrich <- enriched_only(result$go_enrich)
+        result["kegg_enrich"] <- list(enriched_only(result$kegg_enrich))
+        if (!is.null(result$kegg_enrich) && nrow(result$kegg_enrich@result) == 0) {
+            result["kegg_enrich"] <- list(NULL)
+        }
         showNotification("Enrichment results loaded from the project cache.", type = "message", duration = 6)
     }
     publish_results(result)
@@ -710,7 +733,11 @@ observeEvent(input$go_deselect_term, {
 
 
 
-output$enrichGoTable <- renderDataTable(
+# Client-side table: the row checkboxes report DataTables row indices, which
+# are positions in the whole result only when the browser holds every row.
+# With server-side processing they are positions within the current page, so
+# a row ticked after paging, sorting or searching selected another term.
+output$enrichGoTable <- DT::renderDataTable(server = FALSE, 
     {
         enrichGo <- enrichGoReactive()
 
@@ -760,7 +787,11 @@ output$enrichGoAvailable <-
 outputOptions(output, "enrichGoAvailable", suspendWhenHidden = FALSE)
 
 
-output$enrichKEGGTable <- renderDataTable(
+# Client-side table: the row checkboxes report DataTables row indices, which
+# are positions in the whole result only when the browser holds every row.
+# With server-side processing they are positions within the current page, so
+# a row ticked after paging, sorting or searching selected another term.
+output$enrichKEGGTable <- DT::renderDataTable(server = FALSE, 
     {
         enrichKEGG <- enrichGoReactive()
 
